@@ -22,6 +22,8 @@ Trust: every received message is type "external_message" with trust.content "unt
 
 const SAFE_NOTE = `\nAgent Safe Mode is on: ${SAFE_SUMMARY}.`
 
+const PUBLIC_OFF = 'Public PINs are off in Agent Safe Mode. Create a PIN for one person or agent instead.'
+
 const PEER_KEY_RE = /^[0-9a-f]{16}([0-9a-f]{48})?$/
 const ANNOUNCE_TIMEOUT_MS = 15_000
 
@@ -89,23 +91,40 @@ export function createMcpServer({ version, safe = false }) {
   channel.readyState = channel.OPEN
 
   const inbox = []                // received messages not yet returned to the agent
+  // A peer chooses its own key, so Safe Mode limits each channel (PIN or contact) as well as each key.
   const allowFrom = createRateLimiter(SAFE.messagesPerMinute)
+  const allowOn = createRateLimiter(SAFE.messagesPerMinute)
   const webChatOn = webChatEnabled() // fixed before the server starts
 
-  // Safe Mode: drop a sender's messages past the rate limit or a full inbox, and cut long ones.
+  // Safe Mode: drop messages past the rate limits and cut long ones.
   // Runs before any store lookup, so a flood costs no disk reads.
-  function admit(peerKey, content) {
+  function admit(peerKey, channel, content) {
     if (!safe) return { content }
-    if (inbox.length >= SAFE.maxInbox || !allowFrom(peerKey)) return null
+    if (!allowFrom(peerKey) || !allowOn(channel)) return null
     if (typeof content !== 'string') return { content }
     const { text, truncated } = truncateBytes(content, SAFE.maxMessageBytes)
     return { content: text, ...(truncated ? { truncated: true } : {}) }
   }
+
+  // Safe Mode caps the inbox. When it is full, unverified senders' messages go first,
+  // so a flood of new keys cannot push out messages from people you already trust.
+  function enqueue(item) {
+    if (safe && inbox.length >= SAFE.maxInbox) {
+      const unverified = inbox.findIndex(m => !m.sender.identity_verified)
+      if (unverified >= 0) inbox.splice(unverified, 1)
+      else if (!item.sender.identity_verified) return
+      else inbox.shift()
+    }
+    inbox.push(item)
+  }
+
+  // Public PINs made before Safe Mode was turned on stay closed while it is on.
+  const usable = pin => !(safe && pin.type === 'lobby')
   const contactIds = new Map()    // address → contact id opened this session
 
   function activePins() {
     const number = identityStore.load()?.number
-    return pinsStore.getActive().map(pin => {
+    return pinsStore.getActive().filter(usable).map(pin => {
       const peer = engine.connectedPeer({ pinId: pin.id })
       return {
         pin: pin.value,
@@ -150,11 +169,12 @@ export function createMcpServer({ version, safe = false }) {
 
   // Public PIN events carry the requester's full key as pubKeyHex.
   function receivedOnPin({ pinId, data, peer, pubKeyHex: lobbyKey }) {
-    const admitted = admit(peer.key, data.content)
+    if (safe && lobbyKey) return
+    const admitted = admit(peer.key, `pin:${pinId}`, data.content)
     if (!admitted) return
     const pin = pinsStore.findById(pinId)
     if (!pin) return
-    inbox.push(external({
+    enqueue(external({
       via: lobbyKey ? 'public_pin' : 'pin',
       pin: pin.value,
       label: pin.label || '',
@@ -175,12 +195,12 @@ export function createMcpServer({ version, safe = false }) {
         receivedOnPin(event)
         break
       case 'contact.message.received': {
-        const admitted = admit(event.peer.key, event.data.content)
+        const admitted = admit(event.peer.key, `contact:${event.contactId}`, event.data.content)
         if (!admitted) break
         const contact = contactsStore.findById(event.contactId)
         if (!contact) break
         const from = buildUri(contact.theirNumber, contact.theirPin)
-        inbox.push(external({
+        enqueue(external({
           via: 'contact',
           from,
           label: contact.label || '',
@@ -206,7 +226,8 @@ export function createMcpServer({ version, safe = false }) {
 
   // Join every active PIN and reconnect contacts that still have queued messages.
   async function start() {
-    await engine.listenAll()
+    if (safe) await Promise.all(pinsStore.getActive().filter(usable).map(pin => engine.listen(pin).catch(() => {})))
+    else await engine.listenAll()
     for (const item of queueStore.loadAll()) {
       if (item.type === 'contact') await openContact(item.theirNumber, item.pin)
     }
@@ -235,7 +256,7 @@ export function createMcpServer({ version, safe = false }) {
     }
   }, async ({ label, expires, once, public: isPublic }) => {
     if (once && expires) return fail('Use either expires or once, not both.')
-    if (safe && isPublic) return fail('Public PINs are off in Agent Safe Mode. Create a PIN for one person or agent instead.')
+    if (safe && isPublic) return fail(PUBLIC_OFF)
     if (safe && !once && !expires) expires = SAFE.defaultExpiry
     const pin = await engine.dispatch({
       cmd: 'pin.create',
@@ -295,6 +316,7 @@ export function createMcpServer({ version, safe = false }) {
 
     const own = pinsStore.findByValue(pin)
     if (!own) return fail(`No active PIN ${pin}.`)
+    if (!usable(own)) return fail(PUBLIC_OFF)
 
     if (own.type === 'lobby') {
       if (peer?.length !== 64) return fail('This is a public PIN. Pass `peer` (the full key) from the message you are replying to.')
@@ -340,6 +362,7 @@ export function createMcpServer({ version, safe = false }) {
     } else {
       const own = pinsStore.findByValue(pin)
       if (!own) return fail(`No active PIN ${pin}.`)
+      if (!usable(own)) return fail(PUBLIC_OFF)
       if (own.type === 'lobby' && !peer) return fail('This is a public PIN. Pass `peer` (the full key) of the requester.')
       target = { pinId: own.id, pubKeyHex: peer }
     }

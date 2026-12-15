@@ -88,7 +88,19 @@ await test('truncateBytes keeps whole characters', () => {
 }
 
 {
-  const agent = await startAgent('safe', { args: ['--safe'] })
+  // A public PIN made in normal mode must stay closed once the same data runs with --safe.
+  const normal = await startAgent('pre-safe')
+  const lobby = await normal.call('create_pin', { public: true })
+  await normal.stop({ keepHome: true })
+  const agent = await startAgent('safe', { home: normal.home, args: ['--safe'] })
+
+  await test('safe mode: a public PIN made earlier is not listed and cannot be used', async () => {
+    const me = await agent.call('whoami')
+    assert.ok(!me.pins.some(p => p.pin === lobby.pin))
+    assert.match((await agent.call('send_message', { pin: lobby.pin, peer: 'ab'.repeat(32), content: 'hi' })).error, /Public PINs are off/)
+    assert.match((await agent.call('set_consent', { pin: lobby.pin, peer: 'ab'.repeat(32), key: 'ab'.repeat(8), consent: 'allowed' })).error, /Public PINs are off/)
+  })
+
   const dataDir = path.join(agent.home, '.0x0')
 
   await test('safe mode: whoami reports it and keeps the usual data directory', async () => {
