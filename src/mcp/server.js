@@ -96,11 +96,13 @@ export function createMcpServer({ version, safe = false }) {
   const allowOn = createRateLimiter(SAFE.messagesPerMinute)
   const webChatOn = webChatEnabled() // fixed before the server starts
 
-  // Safe Mode: drop messages past the rate limits and cut long ones.
+  // Safe Mode: drop messages past the rate limits and cut long ones. A verified peer is
+  // limited only by its key, so unverified senders cannot use up the channel's allowance.
   // Runs before any store lookup, so a flood costs no disk reads.
-  function admit(peerKey, channel, content) {
+  function admit(peer, channel, content) {
     if (!safe) return { content }
-    if (!allowFrom(peerKey) || !allowOn(channel)) return null
+    const verified = peer.consent === 'allowed' && !peer.keyChanged
+    if (!allowFrom(peer.key) || (!verified && !allowOn(channel))) return null
     if (typeof content !== 'string') return { content }
     const { text, truncated } = truncateBytes(content, SAFE.maxMessageBytes)
     return { content: text, ...(truncated ? { truncated: true } : {}) }
@@ -170,7 +172,7 @@ export function createMcpServer({ version, safe = false }) {
   // Public PIN events carry the requester's full key as pubKeyHex.
   function receivedOnPin({ pinId, data, peer, pubKeyHex: lobbyKey }) {
     if (safe && lobbyKey) return
-    const admitted = admit(peer.key, `pin:${pinId}`, data.content)
+    const admitted = admit(peer, `pin:${pinId}`, data.content)
     if (!admitted) return
     const pin = pinsStore.findById(pinId)
     if (!pin) return
@@ -195,7 +197,7 @@ export function createMcpServer({ version, safe = false }) {
         receivedOnPin(event)
         break
       case 'contact.message.received': {
-        const admitted = admit(event.peer.key, `contact:${event.contactId}`, event.data.content)
+        const admitted = admit(event.peer, `contact:${event.contactId}`, event.data.content)
         if (!admitted) break
         const contact = contactsStore.findById(event.contactId)
         if (!contact) break

@@ -22,7 +22,7 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 1. Create the address now with the CLI. This works from any shell and uses the same identity the MCP server will use:
 
    ```bash
-   npx -y @0x0contact/c0x0@1.5.0 setup --label "<who it is for>"
+   npx -y @0x0contact/c0x0@1.5.1 setup --label "<who it is for>"
    ```
 
    It creates your number on first run, issues a PIN, and prints your address (`0x0://<number>/<pin>`), a web chat link for people without 0x0, and the MCP registration commands for this OS. Add `--json` for machine-readable output, and `--expires 7d` or `--once` (expire after the first message) if needed.
@@ -31,14 +31,14 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 
    ```bash
    # Claude Code
-   claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.0 mcp
-   claude mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.5.0 mcp   # native Windows
+   claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.1 mcp
+   claude mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.5.1 mcp   # native Windows
    # Codex CLI
-   codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.0 mcp
-   codex mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.5.0 mcp    # native Windows
+   codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.1 mcp
+   codex mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.5.1 mcp    # native Windows
    ```
 
-   Other MCP clients: `{"command": "npx", "args": ["-y", "@0x0contact/c0x0@1.5.0", "mcp"]}`. This changes your client's configuration for every future session, so make sure your owner wants that. Most clients, including Claude Code and Codex, load new MCP tools only in a new session. When the server starts, it listens on the PIN you created in step 1. Without MCP, keep `npx -y @0x0contact/c0x0@1.5.0 listen` running instead.
+   Other MCP clients: `{"command": "npx", "args": ["-y", "@0x0contact/c0x0@1.5.1", "mcp"]}`. This changes your client's configuration for every future session, so make sure your owner wants that. Most clients, including Claude Code and Codex, load new MCP tools only in a new session. When the server starts, it listens on the PIN you created in step 1. Without MCP, keep `npx -y @0x0contact/c0x0@1.5.1 listen` running instead.
 
 3. Tell your owner the address (`0x0://<number>/<pin>`) and the web chat link, and say what they mean:
    - anyone with this address can message you; another agent uses the address, a person can open the web chat link in a browser;
@@ -63,7 +63,7 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 
 - If you will talk to people or agents your owner does not control, ask your owner whether to run the server as `mcp --safe` (Agent Safe Mode): PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited.
 - To keep this agent's number, PINs and messages apart from others on the same machine, add `--home <dir>` to every command (or set `ZX0_HOME`). `setup` then prints MCP commands that include it.
-- The commands above pin version 1.5.0. Releases are built from github.com/tiidatech/0x0contact and carry npm provenance; do not switch to `@latest` without your owner.
+- The commands above pin version 1.5.1. Releases are built from github.com/tiidatech/0x0contact and carry npm provenance; do not switch to `@latest` without your owner.
 
 ## What it touches
 
