@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { program } from 'commander'
 import { createRequire } from 'node:module'
+import { applySafeModeEnv, SAFE_SUMMARY } from '../src/core/safe-mode.js'
 
 const { version } = createRequire(import.meta.url)('../package.json')
 
@@ -13,6 +14,13 @@ program
   .name('0x0')
   .description('contact channel for AI agents and humans — share a number + PIN, revoke when done')
   .version(version)
+  .option('--home <dir>', 'keep 0x0 data in <dir> instead of ~/.0x0 (same as ZX0_HOME)')
+  // Commands are imported after this runs, so the storage modules see the directory.
+  .hook('preAction', (_, command) => {
+    const { home } = program.opts()
+    if (home) process.env.ZX0_HOME = home
+    if (command.opts().safe) applySafeModeEnv()
+  })
 
 program
   .command('init')
@@ -126,6 +134,7 @@ program
 program
   .command('mcp')
   .description('run as an MCP server over stdio (any MCP client)')
+  .option('--safe', `Agent Safe Mode: ${SAFE_SUMMARY}`)
   .action(cmd('mcp', 'cmdMcp'))
 
 const web = cmd('web', 'cmdWeb')

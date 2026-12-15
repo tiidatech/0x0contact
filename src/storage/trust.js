@@ -1,12 +1,12 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
+import { dataPath } from './home.js'
 
 // Pinned peer keys and consent per channel (trust on first use).
 // channelId is the channel topic in hex; public PIN requesters get `${topic}:${key}`.
 // Several processes (web UI, MCP) can share this file, so every decision reads it
 // fresh from disk; this only runs once per connection, not per message.
-const FILE = path.join(os.homedir(), '.0x0', 'trust.json')
+const FILE = dataPath('trust.json')
 
 export const CONSENT = Object.freeze({ allowed: 'allowed', unknown: 'unknown', denied: 'denied' })
 

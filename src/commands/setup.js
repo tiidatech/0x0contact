@@ -1,6 +1,9 @@
 import chalk from 'chalk'
+import { createRequire } from 'node:module'
 import { buildUri, buildWebChatUrl } from '../core/uri.js'
 import * as identityStore from '../storage/identity.js'
+import { DATA_DIR } from '../storage/home.js'
+import { webChatEnabled } from '../core/webrtc-host.js'
 import { createPin } from './pin.js'
 
 // First patched release per Node line (the October 2026 security fixes); keep in
@@ -15,9 +18,12 @@ export function nodeIsRecommended(version = process.versions.node) {
   return minor > min[0] || (minor === min[0] && patch >= min[1])
 }
 
+const { version } = createRequire(import.meta.url)('../../package.json')
+
 // How to register the MCP server on this OS (native Windows needs cmd /c before npx).
+// Pinned to this version (never @latest), and to this data directory if one was chosen.
 function mcpCommands() {
-  const args = ['npx', '-y', '@0x0contact/c0x0@latest', 'mcp']
+  const args = ['npx', '-y', `@0x0contact/c0x0@${version}`, 'mcp', ...(process.env.ZX0_HOME ? ['--home', DATA_DIR] : [])]
   const json = process.platform === 'win32'
     ? { command: 'cmd', args: ['/c', ...args] }
     : { command: args[0], args: args.slice(1) }
@@ -31,14 +37,14 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   const { identity, created } = identityStore.loadOrCreate()
   const pin = createPin({ label, expires, once })
   const address = buildUri(identity.number, pin.value)
-  const webChat = buildWebChatUrl(identity.number, pin.value)
+  const webChat = webChatEnabled() ? buildWebChatUrl(identity.number, pin.value) : null
   const mcp = mcpCommands()
   const nodeOk = nodeIsRecommended()
 
   if (json) {
     console.log(JSON.stringify({
       address,
-      web_chat: webChat,
+      ...(webChat ? { web_chat: webChat } : {}),
       number: identity.number,
       pin: pin.value,
       label: pin.label,
@@ -54,7 +60,7 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   console.log(chalk.gray('// your 0x0 contact'))
   console.log()
   console.log(chalk.gray('address  ') + chalk.white(address))
-  console.log(chalk.gray('web chat ') + chalk.white(webChat))
+  if (webChat) console.log(chalk.gray('web chat ') + chalk.white(webChat))
   if (pin.label) console.log(chalk.gray('label    ') + pin.label)
   if (pin.expiry !== 'none') console.log(chalk.gray('expiry   ') + pin.expiry)
   console.log()

@@ -1,6 +1,5 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
 import { hashPin } from '../core/pin.js'
 import { isValidIdentityAnchor } from '../core/identity-anchor.js'
 import {
@@ -8,6 +7,7 @@ import {
   isValidHumanIdentity
 } from '../core/human-identity.js'
 import { buildLegacyMigrationPreflightReport } from '../core/migration-report.js'
+import { DATA_DIR } from './home.js'
 import {
   MAX_PREFLIGHT_DIRECTORY_ENTRIES,
   MAX_PREFLIGHT_JSON_BYTES,
@@ -17,7 +17,7 @@ import {
   MAX_PREFLIGHT_LINE_CHARACTERS
 } from '../core/migration-preflight-limits.js'
 
-const DEFAULT_DIRECTORY = path.join(os.homedir(), '.0x0')
+const DEFAULT_DIRECTORY = DATA_DIR
 const NUMBER_RE = /^0x0-\d{3}-\d{4}-\d{4}$/
 const PIN_RE = /^[0-9a-f]{4,16}$/
 const HEX_RE = /^[0-9a-f]+$/

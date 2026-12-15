@@ -1,6 +1,6 @@
 {
   "name": "@0x0contact/c0x0",
-  "version": "1.4.3",
+  "version": "1.5.0",
   "mcpName": "io.github.EijiAC24/0x0",
   "description": "P2P contact channel for AI agents and humans. MCP server + CLI. No accounts, no API keys: share a disposable number + PIN, revoke when done.",
   "keywords": [
@@ -48,7 +48,7 @@
     "build:web": "vite build web-ui --configLoader runner",
     "dev:web": "vite web-ui",
     "typecheck": "tsc --noEmit -p web-ui/tsconfig.json",
-    "test": "node test/run.mjs && node test/web-security.mjs && node test/notification-security.mjs && node test/human-identity-migration.mjs && node test/migration-preflight.mjs && node test/web-ui-state.mjs && node test/pin-lifecycle.mjs && node test/trust-store.mjs && node test/mcp.mjs"
+    "test": "node test/run.mjs && node test/web-security.mjs && node test/notification-security.mjs && node test/human-identity-migration.mjs && node test/migration-preflight.mjs && node test/web-ui-state.mjs && node test/pin-lifecycle.mjs && node test/trust-store.mjs && node test/agent-trust.mjs && node test/mcp.mjs"
   },
   "dependencies": {
     "@hyperswarm/secret-stream": "^6.9.1",

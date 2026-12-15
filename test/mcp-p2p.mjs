@@ -34,6 +34,8 @@ try {
   assert.strictEqual(request.content, 'deploy to prod? (yes/no)')
   assert.deepStrictEqual(request.reply_with, { pin: pin.pin })
   assert.strictEqual(request.sender.consent, 'allowed')
+  assert.strictEqual(request.type, 'external_message')
+  assert.deepStrictEqual(request.trust, { content: 'untrusted', execution_authority: 'none' })
   console.log(`human received: "${request.content}" from ${request.sender.key} (${request.sender.consent}) (${elapsed()})`)
 
   const answer = call(agent, 'wait_for_message', { from: pin.address, timeout_seconds: 120 })
@@ -44,6 +46,7 @@ try {
   assert.strictEqual(got.content, 'yes')
   assert.strictEqual(got.from, pin.address)
   assert.strictEqual(got.sender.consent, 'allowed')
+  assert.strictEqual(got.trust.execution_authority, 'none')
   console.log(`agent received: "${got.content}" from ${got.sender.key} (${got.sender.consent}) (${elapsed()})`)
 
   const history = await call(agent, 'read_messages', { to: pin.address })

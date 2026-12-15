@@ -41,8 +41,11 @@ export function signChallenge (room, nonce, secretKey) {
 //
 // Does nothing when node-datachannel (an optional dependency) is missing or
 // ZX0_WEB_CHAT=off.
+// Web chat is on unless ZX0_WEB_CHAT=off (Agent Safe Mode sets that unless ZX0_WEB_CHAT=on).
+export const webChatEnabled = () => process.env.ZX0_WEB_CHAT !== 'off'
+
 export function startWebHost ({ topic, keyPair, onConnection, signalUrl = SIGNAL_URL, rtc = loadRtc }) {
-  if (process.env.ZX0_WEB_CHAT === 'off') return { close () {} }
+  if (!webChatEnabled()) return { close () {} }
   const room = roomId(topic)
   const peers = new Map() // guest id -> { pc, open, timer }
   const rtcLoaded = rtc()

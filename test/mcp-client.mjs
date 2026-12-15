@@ -9,13 +9,13 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/c0x0.js')
 
-// Pass an existing `home` to restart an agent with the same identity.
-export async function startAgent(name, { home = fs.mkdtempSync(path.join(os.tmpdir(), `0x0-mcp-${name}-`)) } = {}) {
+// Pass an existing `home` to restart an agent with the same identity; `args` and `env` add to the command.
+export async function startAgent(name, { home = fs.mkdtempSync(path.join(os.tmpdir(), `0x0-mcp-${name}-`)), args = [], env = {} } = {}) {
   const client = new Client({ name, version: '0.0.0' })
   await client.connect(new StdioClientTransport({
     command: process.execPath,
-    args: [CLI, 'mcp'],
-    env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ZX0_WEB_CHAT: process.env.ZX0_WEB_CHAT ?? 'off' },
+    args: [CLI, 'mcp', ...args],
+    env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ZX0_WEB_CHAT: process.env.ZX0_WEB_CHAT ?? 'off', ...env },
     stderr: 'ignore'
   }))
 

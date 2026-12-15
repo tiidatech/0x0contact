@@ -1,9 +1,9 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { randomUUID } from 'crypto'
+import { dataPath } from './home.js'
 
-const FILE = path.join(os.homedir(), '.0x0', 'contacts.json')
+const FILE = dataPath('contacts.json')
 
 export function loadAll() {
   if (!fs.existsSync(FILE)) return []

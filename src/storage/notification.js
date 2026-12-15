@@ -1,9 +1,9 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { createNotificationOwnerKey } from '../core/notification-capability.js'
+import { dataPath } from './home.js'
 
-const FILE = path.join(os.homedir(), '.0x0', 'notification.json')
+const FILE = dataPath('notification.json')
 const HEX_32_RE = /^[0-9a-f]{64}$/
 const PLATFORMS = new Set(['android', 'ios'])
 

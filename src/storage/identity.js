@@ -1,10 +1,10 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { ensureIdentityAnchor } from '../core/identity-anchor.js'
 import { generateNumber } from '../core/identity.js'
+import { DATA_DIR, ensurePrivateDir } from './home.js'
 
-const DIR = path.join(os.homedir(), '.0x0')
+const DIR = DATA_DIR
 const FILE = path.join(DIR, 'identity.json')
 const NUMBER_RE = /^0x0-\d{3}-\d{4}-\d{4}$/
 
@@ -34,13 +34,8 @@ function readIdentity() {
 }
 
 export function ensureDir() {
-  if (!fs.existsSync(DIR)) {
-    fs.mkdirSync(DIR, { recursive: true, mode: 0o700 })
-  }
-  const msgDir = path.join(DIR, 'messages')
-  if (!fs.existsSync(msgDir)) {
-    fs.mkdirSync(msgDir, { recursive: true })
-  }
+  ensurePrivateDir(DIR)
+  ensurePrivateDir(path.join(DIR, 'messages'))
 }
 
 export function load() {

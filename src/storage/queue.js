@@ -1,14 +1,13 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { randomUUID } from 'crypto'
+import { dataPath, ensurePrivateDir, appendPrivate } from './home.js'
 
-const FILE = path.join(os.homedir(), '.0x0', 'queue.jsonl')
+const FILE = dataPath('queue.jsonl')
 const TTL = 72 * 3_600_000 // 72時間
 
 function ensureDir() {
-  const dir = path.dirname(FILE)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+  ensurePrivateDir(path.dirname(FILE))
 }
 
 // type: 'pin'     → 自分の受信箱PIN経由（pinId, content, localId）
@@ -26,7 +25,7 @@ export function append({ type, pinId = null, pinValueHash = null, theirNumber = 
     timestamp: Date.now(),
     expiresAt: Date.now() + TTL
   }
-  fs.appendFileSync(FILE, JSON.stringify(item) + '\n')
+  appendPrivate(FILE, JSON.stringify(item))
   return item
 }
 

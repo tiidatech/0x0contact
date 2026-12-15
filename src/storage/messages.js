@@ -1,10 +1,13 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { randomUUID } from 'crypto'
 import { hashPin } from '../core/pin.js'
+import { dataPath, appendPrivate } from './home.js'
 
-const BASE = path.join(os.homedir(), '.0x0', 'messages')
+const BASE = dataPath('messages')
+
+// ZX0_HISTORY=off (set by Agent Safe Mode): no message history is written or read.
+const historyOff = () => process.env.ZX0_HISTORY === 'off'
 
 function dirForPin(pinValue) {
   return path.join(BASE, hashPin(pinValue))
@@ -18,9 +21,8 @@ function logFile(pinValue, pubKeyHex = null) {
 }
 
 export function append(pinValue, { from, content, isMine, type, filename, mimeType, pubKeyHex = null } = {}) {
+  if (historyOff()) return
   const file = logFile(pinValue, pubKeyHex)
-  const dir = path.dirname(file)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   const safeFrom = String(from || '').replace(/[\n\r]/g, '').slice(0, 100)
   const safeContent = content != null ? String(content).slice(0, 65536) : undefined
   const record = {
@@ -34,12 +36,12 @@ export function append(pinValue, { from, content, isMine, type, filename, mimeTy
   if (type) record.type = String(type).slice(0, 20)
   if (filename) record.filename = String(filename).slice(0, 255)
   if (mimeType) record.mimeType = String(mimeType).slice(0, 100)
-  fs.appendFileSync(file, JSON.stringify(record) + '\n')
+  appendPrivate(file, JSON.stringify(record))
 }
 
 export function list(pinValue, limit = 100, pubKeyHex = null) {
   const file = logFile(pinValue, pubKeyHex)
-  if (!fs.existsSync(file)) return []
+  if (historyOff() || !fs.existsSync(file)) return []
   return fs.readFileSync(file, 'utf8')
     .split('\n')
     .filter(Boolean)

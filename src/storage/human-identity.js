@@ -1,5 +1,4 @@
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
 import {
   HUMAN_IDENTITY_FILE,
@@ -10,8 +9,9 @@ import {
   humanIdentityBusyError
 } from '../core/human-identity.js'
 import { ensureIdentityAnchor, loadIdentityAnchor } from '../core/identity-anchor.js'
+import { DATA_DIR } from './home.js'
 
-const DEFAULT_DIRECTORY = path.join(os.homedir(), '.0x0')
+const DEFAULT_DIRECTORY = DATA_DIR
 const LOCK_FILE = 'human-identity.lock'
 const LEGACY_NUMBER_RE = /^0x0-\d{3}-\d{4}-\d{4}$/
 

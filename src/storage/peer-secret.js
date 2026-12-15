@@ -1,11 +1,11 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import crypto from 'crypto'
+import { dataPath } from './home.js'
 
 // Secret that per-channel peer keys are derived from. Losing it changes every
 // key peers have pinned for this device, so it is created once and never replaced.
-const FILE = path.join(os.homedir(), '.0x0', 'peer-secret.json')
+const FILE = dataPath('peer-secret.json')
 const SECRET_RE = /^[0-9a-f]{64}$/
 
 let cached = null
