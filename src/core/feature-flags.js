@@ -5,7 +5,8 @@ export const FEATURE_FLAG_NAMES = Object.freeze([
   'pairwise_connection_v1',
   'identity_recovery_v1',
   'chitin_agent_link_v1',
-  'humark_proof_v1'
+  'humark_proof_v1',
+  'identity_v2'
 ])
 
 const FEATURE_FLAG_SET = new Set(FEATURE_FLAG_NAMES)

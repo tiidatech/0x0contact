@@ -193,13 +193,45 @@ program
 
 program
   .command('backup')
-  .description('show 12-word seed phrase for your number')
+  .description('show your number as 12 words (number only, not a recovery key)')
   .action(cmd('backup', 'cmdBackup'))
 
 const restore = cmd('backup', 'cmdRestore')
 program
   .command('restore <words...>')
-  .description('restore number from 12-word seed phrase')
-  .action((w) => restore(w.join(' ')))
+  .description('set your number from its 12 words or the number itself (PINs, contacts and history are not restored)')
+  .option('--force', 'replace a different number already on this device')
+  .action((w, opts) => restore(w.join(' '), opts))
+
+// Preview of key-bound v2 routes (docs/adr/0005). Hidden unless ZX0_IDENTITY_V2=on.
+if (process.env.ZX0_IDENTITY_V2 === 'on') {
+  const route = program.command('route').description('preview: key-bound v2 addresses (ZX0_IDENTITY_V2=on)')
+  route
+    .command('init')
+    .description('create this device\'s root identity (once)')
+    .action(cmd('route', 'cmdRouteInit'))
+  route
+    .command('new')
+    .description('open a new v2 address and print its invitation')
+    .option('--request', 'reusable request address instead of a direct invite')
+    .option('--expires <time>', 'expiry: 24h or 7d')
+    .action(cmd('route', 'cmdRouteNew'))
+  route
+    .command('list')
+    .description('list v2 addresses')
+    .action(cmd('route', 'cmdRouteList'))
+  route
+    .command('revoke <index>')
+    .description('close a v2 address for good')
+    .action(cmd('route', 'cmdRouteRevoke'))
+  route
+    .command('listen')
+    .description('receive on all open v2 addresses')
+    .action(cmd('route', 'cmdRouteListen'))
+  route
+    .command('send <invitation> <message>')
+    .description('send a message to a v2 invitation')
+    .action(cmd('route', 'cmdRouteSend'))
+}
 
 await program.parseAsync()

@@ -1,0 +1,49 @@
+{
+  "description": "ADR 0005 identity v2 vectors. Generated once from cli/src/core/identity-v2.js and frozen; the CLI and the mobile worklet must both reproduce them.",
+  "rootSecret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "phrase": "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware",
+  "rootPublicKey": "654cb9514f53c076d7eb410f04a3aabdc423d47f62aece0a4f41f0d17fd96307",
+  "notifyPublicKey": "d4a11b48885f9036e17bfa8ea45e1725ea1452417015fd9574371fa21b90c920",
+  "routes": [
+    {
+      "index": 0,
+      "seed": "c97d7fdfd5d623314dc88481589577db218f1498f5f0bdcd217b2d764c133b52",
+      "publicKey": "0a0778a7cb4be8d20d536f3b592fbf78318d330e7e408794ff3d9362d44cd334",
+      "topic": "c35d9eaa874c0ad8b227f223476abb6dd76362dc8e46254b62f85c24170764ba"
+    },
+    {
+      "index": 1,
+      "seed": "0a51259e6cfb4ba76001d19be821b2c22bad7b26f3002b28026980375beabaa0",
+      "publicKey": "8caa830c29fd2e062463fc02428d9d36cd6815b3c318ec4e45e780b2fd04e1a5",
+      "topic": "3ac370dfaaaf15be2717126e112b50a7b67e675b123c3b9999003e463f339e73"
+    },
+    {
+      "index": 1099511627776,
+      "seed": "858514ff647cd37c47e95e63f62c140c52a93eab18afadca631a4ab8ce6214f1",
+      "publicKey": "7f2ef2aba99d521e929cfea856f943e1f548ce83615bea3e64ac8661df4d86a3",
+      "topic": "0c818c445223fdc61e143ef5138b9d37bd8fde752ceaf7f5d13ef6b71ca01b5e"
+    }
+  ],
+  "contacts": [
+    {
+      "index": 0,
+      "publicKey": "b16c97ab8b13a2ac9940e0032bdc9b0588f1dfdcfdf3201aa91d73097c792f52"
+    },
+    {
+      "index": 1,
+      "publicKey": "0ef84e571b90eccfaa710f3c83ae4d946536a6c8ddc84b1d76bda0c39aff471d"
+    }
+  ],
+  "invitations": [
+    {
+      "kind": "direct",
+      "exp": null,
+      "text": "0x0://v2/bidxrj6ljpunedktn45vsl57payy2myopzaipfh7hwjwfvcm2m2a?kind=direct&sig=hzixrmgas7n2i2o4ttl5uimyefeayndxebjmvksub4b5vwmvud7zu3xkcqyfb53nbfo7rk7cpxtj2dpob5osy7va7dlxxq6m6ozhoca"
+    },
+    {
+      "kind": "request",
+      "exp": 4102444800,
+      "text": "0x0://v2/bidxrj6ljpunedktn45vsl57payy2myopzaipfh7hwjwfvcm2m2a?kind=request&exp=4102444800&sig=5su2sn4a6tvwemhp72htu2llzdhs2xdhvy6znbf35bw2wlyjdbsfjyagoyq6nqb63wotff3evifm6surz36yl2to4a5w23aviituiay"
+    }
+  ]
+}
