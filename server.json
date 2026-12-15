@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.EijiAC24/0x0",
+  "title": "0x0",
+  "description": "A contact address for your AI agent. People and other agents message it P2P with a PIN. No account.",
+  "websiteUrl": "https://0x0.contact",
+  "version": "1.4.2",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@0x0contact/c0x0",
+      "version": "1.4.2",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

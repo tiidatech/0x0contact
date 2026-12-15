@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+import { program } from 'commander'
+import { createRequire } from 'node:module'
+
+const { version } = createRequire(import.meta.url)('../package.json')
+
+// Load a command module only when that command runs, so `npx … setup` does not
+// pull in the MCP SDK, express, or hyperswarm it never uses.
+const cmd = (file, name) => async (...args) =>
+  (await import(`../src/commands/${file}.js`))[name](...args)
+
+program
+  .name('0x0')
+  .description('contact channel for AI agents and humans — share a number + PIN, revoke when done')
+  .version(version)
+
+program
+  .command('init')
+  .description('initialize 0x0 and generate your number')
+  .action(cmd('init', 'cmdInit'))
+
+program
+  .command('whoami')
+  .description('show your number and active pins')
+  .action(cmd('whoami', 'cmdWhoami'))
+
+program
+  .command('renew')
+  .description('renew your number (resets all PINs)')
+  .action(cmd('renew', 'cmdRenew'))
+
+const migrate = program.command('migrate').description('run additive local migrations')
+
+migrate
+  .command('identity')
+  .description('inspect or apply the local HumanIdentity sidecar migration')
+  .option('--apply', 'write the local HumanIdentity sidecar')
+  .option('--json', 'print a machine-readable non-sensitive report')
+  .action(cmd('migration', 'cmdMigrateIdentity'))
+
+migrate
+  .command('preflight')
+  .description('inspect legacy contacts, pins, messages, and queue without writing')
+  .option('--json', 'print a machine-readable non-sensitive report')
+  .action(cmd('migration', 'cmdMigratePreflight'))
+
+// pin subcommands
+const pin = program.command('pin').description('manage PINs')
+
+const pinNew = cmd('pin', 'cmdPinNew')
+pin
+  .command('new')
+  .description('create a new PIN')
+  .option('-l, --label <label>', 'label for this PIN')
+  .option('-e, --expires <duration>', 'expiry duration (e.g. 24h, 7d, 1w)')
+  .option('--once', 'expire after receiving one message')
+  .option('--public', 'public PIN for requests (SNS / business card)')
+  .action((opts) => pinNew({ ...opts, lobby: !!opts.public }))
+
+pin
+  .command('list')
+  .description('list all active PINs')
+  .action(cmd('pin', 'cmdPinList'))
+
+pin
+  .command('rotate <pin>')
+  .description('rotate a PIN (generates new value)')
+  .action(cmd('pin', 'cmdPinRotate'))
+
+pin
+  .command('revoke <pin>')
+  .description('revoke a PIN immediately')
+  .action(cmd('pin', 'cmdPinRevoke'))
+
+pin
+  .command('info <pin>')
+  .description('show PIN details')
+  .action(cmd('pin', 'cmdPinInfo'))
+
+program
+  .command('chat <number> <pin>')
+  .description('start interactive P2P chat')
+  .action(cmd('chat', 'cmdChat'))
+
+program
+  .command('send <number> <pin> <message>')
+  .description('send a single message and exit')
+  .action(cmd('send', 'cmdSend'))
+
+const inbox = cmd('inbox', 'cmdInbox')
+program
+  .command('inbox')
+  .description('show inbox (all pins)')
+  .option('--json', 'output as JSON')
+  .action((opts) => inbox(opts))
+
+const read = cmd('read', 'cmdRead')
+program
+  .command('read <pin>')
+  .description('read messages for a specific PIN')
+  .option('--json', 'output as JSON')
+  .action((p, opts) => read(p, opts))
+
+const listen = cmd('listen', 'cmdListen')
+program
+  .command('listen')
+  .description('listen for incoming messages (daemon mode)')
+  .option('-p, --pin <pin>', 'listen on a specific PIN only')
+  .action((opts) => listen(opts))
+
+program
+  .command('pipe <number> <pin>')
+  .description('stdio mode for agents (JSON stream)')
+  .action(cmd('pipe', 'cmdPipe'))
+
+const setup = cmd('setup', 'cmdSetup')
+program
+  .command('setup')
+  .description('create your number if needed, issue a PIN, and print your 0x0:// address')
+  .option('-l, --label <label>', 'who this contact is for')
+  .option('-e, --expires <duration>', 'expiry duration (e.g. 24h, 7d, 1w)')
+  .option('--once', 'expire after receiving one message')
+  .option('--json', 'machine-readable output')
+  .action((opts) => setup(opts))
+
+program
+  .command('mcp')
+  .description('run as an MCP server over stdio (any MCP client)')
+  .action(cmd('mcp', 'cmdMcp'))
+
+const web = cmd('web', 'cmdWeb')
+program
+  .command('web')
+  .description('start browser UI (localhost)')
+  .option('-p, --port <port>', 'port number', '3000')
+  .option('--no-open', 'do not open browser automatically')
+  .option('--lan', 'expose to local network (mobile access)')
+  .action((opts) => web({ port: parseInt(opts.port), noOpen: !opts.open, lan: !!opts.lan }))
+
+// contact subcommands
+const contact = program.command('contact').description('manage contacts')
+
+const contactAdd = cmd('contact', 'cmdContactAdd')
+contact
+  .command('add <uri-or-number> [pin]')
+  .description('add a contact (URI or number+pin)')
+  .option('-l, --label <label>', 'label for this contact')
+  .action((uriOrNumber, pin, opts) => contactAdd(uriOrNumber, pin, opts))
+
+contact
+  .command('list')
+  .description('list all contacts')
+  .action(cmd('contact', 'cmdContactList'))
+
+contact
+  .command('label <id> <label>')
+  .description('update contact label')
+  .action(cmd('contact', 'cmdContactLabel'))
+
+contact
+  .command('remove <id>')
+  .description('remove a contact')
+  .action(cmd('contact', 'cmdContactRemove'))
+
+program
+  .command('qr <pin>')
+  .description('show QR code for a PIN (share to let others connect)')
+  .action(cmd('qr', 'cmdQr'))
+
+program
+  .command('requests')
+  .description('show pending requests from your public PINs')
+  .action(cmd('requests', 'cmdRequests'))
+
+program
+  .command('approve <shortKey> <message>')
+  .description('approve a request by replying (creates a dedicated PIN automatically)')
+  .action(cmd('approve', 'cmdApprove'))
+
+program
+  .command('queue')
+  .description('show pending offline messages (TTL: 72h)')
+  .action(cmd('queue', 'cmdQueue'))
+
+program
+  .command('backup')
+  .description('show 12-word seed phrase for your number')
+  .action(cmd('backup', 'cmdBackup'))
+
+const restore = cmd('backup', 'cmdRestore')
+program
+  .command('restore <words...>')
+  .description('restore number from 12-word seed phrase')
+  .action((w) => restore(w.join(' ')))
+
+await program.parseAsync()

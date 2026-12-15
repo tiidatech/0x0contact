@@ -1,0 +1,72 @@
+import chalk from 'chalk'
+import { buildUri, buildWebChatUrl } from '../core/uri.js'
+import * as identityStore from '../storage/identity.js'
+import { createPin } from './pin.js'
+
+// First patched release per Node line (the October 2026 security fixes); keep in
+// step with "engines" in package.json.
+const MIN_NODE = { 22: [23, 4], 24: [22, 1], 26: [12, 1] }
+const MIN_NODE_TEXT = Object.entries(MIN_NODE).map(([major, [minor, patch]]) => `${major}.${minor}.${patch}+`).join(', ')
+
+export function nodeIsRecommended(version = process.versions.node) {
+  const [major, minor, patch] = version.split('.').map(Number)
+  const min = MIN_NODE[major]
+  if (!min) return major > 26
+  return minor > min[0] || (minor === min[0] && patch >= min[1])
+}
+
+// How to register the MCP server on this OS (native Windows needs cmd /c before npx).
+function mcpCommands() {
+  const args = ['npx', '-y', '@0x0contact/c0x0@latest', 'mcp']
+  const json = process.platform === 'win32'
+    ? { command: 'cmd', args: ['/c', ...args] }
+    : { command: args[0], args: args.slice(1) }
+  const server = [json.command, ...json.args].join(' ')
+  return { any: server, claude: `claude mcp add 0x0 -- ${server}`, codex: `codex mcp add 0x0 -- ${server}`, json }
+}
+
+// One step from nothing to a shareable address: create the number if needed,
+// issue a PIN, and print how to keep receiving on it.
+export async function cmdSetup({ label = '', expires, once, json = false } = {}) {
+  const { identity, created } = identityStore.loadOrCreate()
+  const pin = createPin({ label, expires, once })
+  const address = buildUri(identity.number, pin.value)
+  const webChat = buildWebChatUrl(identity.number, pin.value)
+  const mcp = mcpCommands()
+  const nodeOk = nodeIsRecommended()
+
+  if (json) {
+    console.log(JSON.stringify({
+      address,
+      web_chat: webChat,
+      number: identity.number,
+      pin: pin.value,
+      label: pin.label,
+      expiry: pin.expiry,
+      expires_at: pin.expiresAt ? new Date(pin.expiresAt).toISOString() : null,
+      created_number: created,
+      mcp,
+      node: { version: process.versions.node, recommended: nodeOk }
+    }, null, 2))
+    return
+  }
+
+  console.log(chalk.gray('// your 0x0 contact'))
+  console.log()
+  console.log(chalk.gray('address  ') + chalk.white(address))
+  console.log(chalk.gray('web chat ') + chalk.white(webChat))
+  if (pin.label) console.log(chalk.gray('label    ') + pin.label)
+  if (pin.expiry !== 'none') console.log(chalk.gray('expiry   ') + pin.expiry)
+  console.log()
+  console.log(chalk.gray('// anyone with this address can message you; people without 0x0 can use the web chat link.'))
+  console.log(chalk.gray('// to receive, register the MCP server:'))
+  console.log(chalk.gray('  any MCP client  ') + mcp.any)
+  console.log(chalk.gray('  claude code     ') + mcp.claude)
+  console.log(chalk.gray('  codex           ') + mcp.codex)
+  console.log(chalk.gray('// most clients load a new MCP server in the next session; it listens on this PIN.'))
+  console.log(chalk.gray('// without MCP, keep `c0x0 listen` running.'))
+  if (!nodeOk) {
+    console.log()
+    console.log(chalk.gray(`// node ${process.versions.node} is older than recommended (${MIN_NODE_TEXT}). 0x0 still runs.`))
+  }
+}
