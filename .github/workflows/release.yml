@@ -1,8 +1,10 @@
 name: release
 
-# Publishes to npm when a version tag (v1.2.3) is pushed.
+# Stages an npm release when a version tag (v1.2.3) is pushed.
 # npm Trusted Publishing: no token is stored; npm trusts this workflow in this repository
 # and attaches a provenance statement linking the package to this commit and build.
+# The trusted publisher may only stage: a maintainer approves the staged version on npm with 2FA
+# (npm stage approve <id>, or on npmjs.com) before anyone can install it.
 on:
   push:
     tags: ['v*']
@@ -30,4 +32,6 @@ jobs:
       - run: npm ci
       - run: npm run build:web
       - run: npm test
-      - run: npm publish --provenance --access public
+      - name: npm 12 (npm stage)
+        run: npm install -g npm@12
+      - run: npm stage publish .
