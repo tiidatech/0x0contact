@@ -3,10 +3,10 @@ import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage } from '../core/message.js'
+import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import * as identityStore from '../storage/identity.js'
-import * as messagesStore from '../storage/messages.js'
-import * as pinsStore from '../storage/pins.js'
 import * as queueStore from '../storage/queue.js'
+import { openChatHistory } from './chat-history.js'
 
 const TTL = 10_000 // 10秒で接続タイムアウト
 const FLUSH_TIMEOUT = 3_000
@@ -28,11 +28,29 @@ export async function cmdSend(theirNumber, pin, content) {
   // Set on the first connection, so the offline timeout can no longer queue a
   // copy of a message that is already on its way (and a second peer gets nothing).
   let connected = false
+  let refused = false
+  // Another device than the known one answered (and got nothing). The message is neither sent
+  // nor queued, so the caller knows exactly what happened.
+  const admit = createPeerGate({
+    topic,
+    onRefused: async () => {
+      if (connected) return
+      connected = true
+      spinner.stop()
+      console.log(chalk.gray(`// not sent: ${PEER_REFUSED}`))
+      console.log(chalk.gray('// check with them, then allow it in: 0x0 web'))
+      await swarm.destroy()
+      process.exit(1)
+    }
+  })
 
   swarm.join(topic, { server: false, client: true })
 
-  swarm.on('connection', async (conn) => {
-    conn.on('error', () => {})
+  swarm.on('connection', async (conn, peerInfo) => {
+    if (!admit(conn, peerInfo)) {
+      refused = true
+      return
+    }
     if (connected) {
       conn.destroy()
       return
@@ -48,15 +66,11 @@ export async function cmdSend(theirNumber, pin, content) {
       new Promise((resolve) => setTimeout(resolve, FLUSH_TIMEOUT))
     ])
 
-    // ローカルPINがあればメッセージを保存
-    const localPin = pinsStore.findByValue(pin)
-    if (localPin) {
-      messagesStore.append(localPin.value, {
-        from: identity.number,
-        content,
-        isMine: true
-      })
-    }
+    openChatHistory(identity, theirNumber, pin).append({
+      from: identity.number,
+      content,
+      isMine: true
+    })
 
     console.log(chalk.gray('[sent]'))
     // データ送信後、接続が相手に届くのを少し待つ
@@ -66,7 +80,7 @@ export async function cmdSend(theirNumber, pin, content) {
   })
 
   setTimeout(async () => {
-    if (!connected) {
+    if (!connected && !refused) {
       spinner.stop()
       queueStore.append({ type: 'contact', theirNumber, pin, content })
       console.log(chalk.gray('// peer offline. queued for delivery (TTL: 72h)'))

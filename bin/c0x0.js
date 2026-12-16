@@ -34,7 +34,8 @@ program
 
 program
   .command('renew')
-  .description('renew your number (resets all PINs)')
+  .description('renew your number (revokes all PINs; asks first)')
+  .option('-y, --yes', 'renew without asking')
   .action(cmd('renew', 'cmdRenew'))
 
 const migrate = program.command('migrate').description('run additive local migrations')
@@ -85,15 +86,40 @@ pin
   .description('show PIN details')
   .action(cmd('pin', 'cmdPinInfo'))
 
-program
-  .command('chat <number> <pin>')
-  .description('start interactive P2P chat')
-  .action(cmd('chat', 'cmdChat'))
+// An address (https://0x0.contact/a#<number>/<pin> or 0x0://<number>/<pin>) can stand
+// in for <number> <pin> in chat, send and pipe.
+async function target([first, second, third], wantRest) {
+  const { parseAddress } = await import('../src/core/uri.js')
+  const address = parseAddress(first)
+  const [number, pin, rest, extra] = address ? [address.number, address.pin, second, third] : [first, second, third, undefined]
+  if (!number || !pin || extra !== undefined || (rest !== undefined) !== wantRest) return null
+  return { number, pin, rest }
+}
 
+function usage(text) {
+  console.log(`// usage: ${text}`)
+  process.exitCode = 1
+}
+
+const chat = cmd('chat', 'cmdChat')
 program
-  .command('send <number> <pin> <message>')
+  .command('chat <address-or-number> [pin]')
+  .description('start interactive P2P chat')
+  .action(async (to, pin) => {
+    const t = await target([to, pin], false)
+    if (!t) return usage('chat <address> or chat <number> <pin>')
+    await chat(t.number, t.pin)
+  })
+
+const send = cmd('send', 'cmdSend')
+program
+  .command('send <address-or-number> <pin-or-message> [message]')
   .description('send a single message and exit')
-  .action(cmd('send', 'cmdSend'))
+  .action(async (to, second, third) => {
+    const t = await target([to, second, third], true)
+    if (!t) return usage('send <address> <message> or send <number> <pin> <message>')
+    await send(t.number, t.pin, t.rest)
+  })
 
 const inbox = cmd('inbox', 'cmdInbox')
 program
@@ -116,15 +142,20 @@ program
   .option('-p, --pin <pin>', 'listen on a specific PIN only')
   .action((opts) => listen(opts))
 
+const pipe = cmd('pipe', 'cmdPipe')
 program
-  .command('pipe <number> <pin>')
+  .command('pipe <address-or-number> [pin]')
   .description('stdio mode for agents (JSON stream)')
-  .action(cmd('pipe', 'cmdPipe'))
+  .action(async (to, pin) => {
+    const t = await target([to, pin], false)
+    if (!t) return usage('pipe <address> or pipe <number> <pin>')
+    await pipe(t.number, t.pin)
+  })
 
 const setup = cmd('setup', 'cmdSetup')
 program
   .command('setup')
-  .description('create your number if needed, issue a PIN, and print your 0x0:// address')
+  .description('create your number if needed, issue a PIN, and print your shareable address')
   .option('-l, --label <label>', 'who this contact is for')
   .option('-e, --expires <duration>', 'expiry duration (e.g. 24h, 7d, 1w)')
   .option('--once', 'expire after receiving one message')
@@ -151,8 +182,8 @@ const contact = program.command('contact').description('manage contacts')
 
 const contactAdd = cmd('contact', 'cmdContactAdd')
 contact
-  .command('add <uri-or-number> [pin]')
-  .description('add a contact (URI or number+pin)')
+  .command('add <address-or-number> [pin]')
+  .description('add a contact (address or number+pin)')
   .option('-l, --label <label>', 'label for this contact')
   .action((uriOrNumber, pin, opts) => contactAdd(uriOrNumber, pin, opts))
 

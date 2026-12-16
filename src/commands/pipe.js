@@ -7,10 +7,11 @@ import { createInterface } from 'readline'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage, parseMessage } from '../core/message.js'
+import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import { scheduleAt } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
-import * as messagesStore from '../storage/messages.js'
 import * as pinsStore from '../storage/pins.js'
+import { openChatHistory } from './chat-history.js'
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n')
@@ -30,7 +31,8 @@ export async function cmdPipe(theirNumber, pin) {
   const topic = channelSecret(theirNumber, pin)
   const swarm = createSwarm(topic)
   let activeConn = null
-  const localPin = pinsStore.findByValue(pin)
+  const history = openChatHistory(identity, theirNumber, pin)
+  const { localPin } = history
   let channelStopped = false
   let expiryTimer = null
 
@@ -50,17 +52,27 @@ export async function cmdPipe(theirNumber, pin) {
 
   log(`// connecting to ${theirNumber}...`)
 
+  const admit = createPeerGate({
+    topic,
+    onRefused: async () => {
+      if (channelStopped) return
+      await stopChannel()
+      emit({ type: 'error', code: 'PEER_CHANGED', message: PEER_REFUSED })
+      process.exit(1)
+    }
+  })
+
   swarm.join(topic, { server: true, client: true })
 
-  swarm.on('connection', (conn) => {
+  swarm.on('connection', (conn, peerInfo) => {
     if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {
       conn.destroy?.()
       return
     }
+    if (!admit(conn, peerInfo)) return
     activeConn = conn
     emit({ type: 'connected', peer: theirNumber })
 
-    conn.on('error', () => {})
     conn.on('data', async (data) => {
       if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {
         await stopChannel({ revoke: true })
@@ -72,16 +84,14 @@ export async function cmdPipe(theirNumber, pin) {
       if (msg.type === 'file' && typeof msg.data !== 'string') return
       if (msg.type !== 'message' && msg.type !== 'file') return
 
-      if (localPin) {
-        messagesStore.append(localPin.value, {
-          from: theirNumber,
-          content: msg.type === 'message' ? msg.content : undefined,
-          type: msg.type,
-          filename: msg.filename,
-          mimeType: msg.mimeType,
-          isMine: false
-        })
-      }
+      history.append({
+        from: theirNumber,
+        content: msg.type === 'message' ? msg.content : undefined,
+        type: msg.type,
+        filename: msg.filename,
+        mimeType: msg.mimeType,
+        isMine: false
+      })
 
       emit(msg.type === 'message'
         ? {
@@ -103,6 +113,7 @@ export async function cmdPipe(theirNumber, pin) {
     })
 
     conn.on('close', () => {
+      if (activeConn !== conn) return
       activeConn = null
       emit({ type: 'disconnected', peer: theirNumber })
     })
@@ -130,12 +141,7 @@ export async function cmdPipe(theirNumber, pin) {
         }
         activeConn.write(createMessage(cmd.content))
 
-        const localPin = pinsStore.findByValue(pin)
-        if (localPin) {
-          messagesStore.append(localPin.value, {
-            from: identity.number, content: cmd.content, isMine: true
-          })
-        }
+        history.append({ from: identity.number, content: cmd.content, isMine: true })
 
         emit({ type: 'sent', content: cmd.content, timestamp: Date.now() })
         break

@@ -49,7 +49,9 @@ await test('creates a direct PIN with expiry and a shareable address', async () 
   assert.match(direct.pin, /^[0-9a-f]{6}$/)
   assert.strictEqual(direct.type, 'direct')
   assert.strictEqual(direct.label, 'deploy-bot')
-  assert.strictEqual(direct.address, `0x0://${(await call('whoami')).number}/${direct.pin}`)
+  const { number } = await call('whoami')
+  assert.strictEqual(direct.address, `https://0x0.contact/a#${number}/${direct.pin}`)
+  assert.strictEqual(direct.legacy_address, `0x0://${number}/${direct.pin}`)
   const remaining = Date.parse(direct.expires_at) - Date.now()
   assert.ok(remaining > 59 * 60_000 && remaining <= 3_600_000)
 })
@@ -68,6 +70,7 @@ await test('send_message requires exactly one target and a valid address', async
   assert.ok((await call('send_message', { content: 'hi' })).error)
   assert.ok((await call('send_message', { content: 'hi', to: '0x0://x/y', pin: direct.pin })).error)
   assert.ok((await call('send_message', { content: 'hi', to: 'not-an-address' })).error)
+  assert.match((await call('send_message', { content: 'hi', to: 'https://example.com/a#0x0-111-2222-3333/abcdef' })).error, /https:\/\/0x0\.contact\/a#.*or 0x0:\/\//)
 })
 
 await test('queues a message when nobody is connected to the PIN', async () => {
@@ -75,12 +78,32 @@ await test('queues a message when nobody is connected to the PIN', async () => {
   assert.strictEqual(result.status, 'queued')
 })
 
-await test('queues a message to an offline address and persists it', async () => {
-  const to = '0x0://0x0-111-2222-3333/abcdef'
+await test('queues a message to an offline address (link form) and persists it', async () => {
+  const to = 'https://0x0.contact/a#0x0-111-2222-3333/abcdef'
   const result = await call('send_message', { to, content: 'deploy to prod?', wait_seconds: 0 })
   assert.deepStrictEqual(result, { status: 'queued', to })
   const queue = fs.readFileSync(path.join(home, '.0x0', 'queue.jsonl'), 'utf8')
   assert.match(queue, /deploy to prod\?/)
+  assert.match(queue, /"theirNumber":"0x0-111-2222-3333"/)
+})
+
+await test('accepts the legacy 0x0:// form and answers with the link form', async () => {
+  const result = await call('send_message', { to: '0x0://0x0-111-2222-4444/abcdef', content: 'legacy', wait_seconds: 0 })
+  assert.deepStrictEqual(result, { status: 'queued', to: 'https://0x0.contact/a#0x0-111-2222-4444/abcdef' })
+  const history = await call('read_messages', { to: '0x0://0x0-111-2222-4444/abcdef' })
+  assert.strictEqual(history.to, 'https://0x0.contact/a#0x0-111-2222-4444/abcdef')
+})
+
+await test('wait_for_message accepts `from` in either form and rejects a non-address', async () => {
+  assert.deepStrictEqual(await call('wait_for_message', { timeout_seconds: 1, from: '0x0://0x0-111-2222-3333/abcdef' }), { messages: [], timed_out: true })
+  assert.ok((await call('wait_for_message', { timeout_seconds: 1, from: 'nobody' })).error)
+})
+
+await test('tool descriptions mention both address forms', async () => {
+  const { tools } = await client.listTools()
+  const send = tools.find(t => t.name === 'send_message')
+  assert.match(send.description, /https:\/\/0x0\.contact\/a#/)
+  assert.match(send.description, /0x0:\/\//)
 })
 
 await test('a public PIN reply requires the requester key', async () => {
@@ -107,10 +130,11 @@ await test('read_messages returns stored history', async () => {
   assert.ok(Array.isArray(result.messages))
 })
 
-await test('set_consent needs the key of a connected peer', async () => {
-  assert.match((await call('set_consent', { pin: direct.pin, key: 'ab'.repeat(8), consent: 'allowed' })).error, /is connected on that channel/)
+await test('set_consent needs the full key of a connected or waiting device', async () => {
+  assert.match((await call('set_consent', { pin: direct.pin, key: 'ab'.repeat(32), consent: 'allowed' })).error, /is connected or waiting on that channel/)
+  assert.ok((await call('set_consent', { pin: direct.pin, key: 'ab'.repeat(8), consent: 'allowed' })).error, 'no prefixes')
   assert.ok((await call('set_consent', { pin: direct.pin, consent: 'allowed' })).error)
-  assert.ok((await call('set_consent', { key: 'ab'.repeat(8), consent: 'denied' })).error)
+  assert.ok((await call('set_consent', { key: 'ab'.repeat(32), consent: 'denied' })).error)
 })
 
 await test('creates a peer secret for stable per-channel keys', async () => {

@@ -1,5 +1,5 @@
 import { ws } from './ws.js'
-import { buildUri, parseAddress } from '../../src/core/uri.js'
+import { formatAddress, parseAddress } from '../../src/core/uri.js'
 
 // ===== State =====
 interface PinEntry {
@@ -50,7 +50,8 @@ interface State {
   activeContact: Contact | null
   messages: Record<string, Message[]>
   contactMessages: Record<string, Message[]>
-  peerStatus: Record<string, 'connected' | 'disconnected' | 'connecting'>
+  // changed: another device than the known one waits here for a decision (peerInfo says which)
+  peerStatus: Record<string, 'connected' | 'disconnected' | 'connecting' | 'changed'>
   peerInfo: Record<string, PeerInfo>
   theme: 'dark' | 'light'
   screen: 'welcome' | 'chat' | 'newPin' | 'pinMenu' | 'connect' | 'agentExport' | 'requests' | 'requestChat'
@@ -267,7 +268,8 @@ function buildChat() {
     : (contact ? (state.contactMessages[contact.id] || []) : [])
   const statusKey = pin ? pin.id : (contact?.id || '')
   const status = state.peerStatus[statusKey] || 'disconnected'
-  const peer = connectedPeer(statusKey)
+  const changed = status === 'changed'
+  const peer = changed ? state.peerInfo[statusKey] : connectedPeer(statusKey)
 
   const name = escapeHtml(pin
     ? (pin.label || pin.value)
@@ -289,12 +291,12 @@ function buildChat() {
       </div>
       ${peer && peer.consent !== 'allowed' ? `
       <div class="consent-banner">
-        <div class="consent-text">${peer.keyChanged
-          ? 'This contact is connecting from a different device than before. Allow only if you are sure it is them. Until then, nothing you send reaches them.'
+        <div class="consent-text">${changed
+          ? 'This contact is connecting from a different device than before, or someone else has the address. Check with them another way first. Until you trust it, it gets nothing and cannot write to you.'
           : 'Someone new is connecting. Allow them to send and receive here.'}</div>
         <div class="consent-actions">
-          <button class="pill-btn" id="btn-consent-allow" data-key="${escapeHtml(peer.key)}">// allow</button>
-          <button class="pill-btn" id="btn-consent-deny" data-key="${escapeHtml(peer.key)}">// deny</button>
+          <button class="pill-btn" id="btn-consent-allow" data-key="${escapeHtml(peer.key)}">${changed ? '// trust new device' : '// allow'}</button>
+          <button class="pill-btn" id="btn-consent-deny" data-key="${escapeHtml(peer.key)}">${changed ? '// keep out' : '// deny'}</button>
         </div>
       </div>` : ''}
       <div class="messages-area" id="messages-area">
@@ -338,11 +340,12 @@ function awaitingConsent() {
 }
 
 function pinAddress(pin: PinEntry) {
-  return buildUri(state.number, pin.value)
+  return formatAddress(state.number, pin.value)
 }
 
 function statusText(status: State['peerStatus'][string], kind: 'pin' | 'contact') {
   if (status === 'connected') return 'connected'
+  if (status === 'changed') return 'device changed'
   return kind === 'pin' ? 'waiting for messages' : (status === 'connecting' ? 'reaching them…' : 'offline')
 }
 
@@ -427,7 +430,7 @@ function buildConnect() {
       <div class="section-label">// connect_to_peer</div>
       <div class="form-group">
         <div class="form-label">// their_number</div>
-        <input class="form-input" id="connect-number" type="text" placeholder="0x0-NNN-NNNN-NNNN or a full 0x0:// address" autocomplete="off">
+        <input class="form-input" id="connect-number" type="text" placeholder="0x0-NNN-NNNN-NNNN or a full address link" autocomplete="off">
       </div>
       <div class="form-group">
         <div class="form-label">// pin</div>
@@ -616,7 +619,7 @@ function attachEvents() {
     })
   })
 
-  // Allow or deny whoever is connected now on this PIN or contact
+  // Allow or deny the device the banner is about: exactly the key shown
   for (const [id, consent] of [['btn-consent-allow', 'allowed'], ['btn-consent-deny', 'denied']] as const) {
     document.getElementById(id)?.addEventListener('click', e => {
       const expectedKey = (e.currentTarget as HTMLElement).dataset.key
@@ -624,9 +627,14 @@ function attachEvents() {
     })
   }
 
-  // Renew number
+  // Renew number: the one action that asks first, since it revokes every PIN
+  // and cannot be undone (exception to "no confirmation dialogs" in CLAUDE.md).
   document.getElementById('btn-renew')?.addEventListener('click', () => {
-    ws.send('number.renew')
+    const ok = window.confirm(
+      'Renew your number?\n\nYou will get a new number and all your PINs will be deleted. ' +
+      'Anyone who has your current number or PINs will no longer be able to reach you. This cannot be undone.'
+    )
+    if (ok) ws.send('number.renew')
   })
 
   // New PIN screen
@@ -794,7 +802,7 @@ function attachEvents() {
   document.getElementById('btn-do-connect')?.addEventListener('click', () => {
     let theirNumber = (document.getElementById('connect-number') as HTMLInputElement)?.value.trim()
     let theirPin = (document.getElementById('connect-pin') as HTMLInputElement)?.value.trim()
-    // A pasted 0x0://number/pin address fills both fields.
+    // A pasted address (https://0x0.contact/a#number/pin or 0x0://number/pin) fills both fields.
     const address = parseAddress(theirNumber)
     if (address) ({ number: theirNumber, pin: theirPin } = address)
     const label = (document.getElementById('connect-label') as HTMLInputElement)?.value.trim() || ''
@@ -1024,7 +1032,7 @@ ws.on('contact.message.sent', (msg: unknown) => {
 })
 
 ws.on('peer.status', (msg: unknown) => {
-  const m = msg as { pinId?: string; contactId?: string; status: 'connected' | 'disconnected' | 'connecting'; peer?: PeerInfo }
+  const m = msg as { pinId?: string; contactId?: string; status: State['peerStatus'][string]; peer?: PeerInfo }
   const key = m.pinId || m.contactId || ''
   if (key) {
     state.peerStatus[key] = m.status

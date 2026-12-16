@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import { openChannel } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { parseMessage } from '../core/message.js'
+import { admitPeer } from '../core/peer-gate.js'
 import { scheduleAt } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
@@ -50,12 +51,23 @@ export async function cmdListen({ pin: pinFilter } = {}) {
       expiryTimer = scheduleAt(pin.expiresAt, () => stop({ revoke: true }))
     }
 
-    const onConnection = (conn) => {
+    const turnedAway = new Set()
+    const onConnection = (conn, peerInfo) => {
       if (stopped || !pinsStore.isCurrentActive(pin)) {
         conn.destroy?.()
         return
       }
       conn.on('error', () => {})
+      // A public PIN takes every requester, each in a thread of its own; any other PIN belongs
+      // to the first device that used it (ADR 0012).
+      if (pin.type !== 'lobby') {
+        const { peer, rejected } = admitPeer({ channelId: topic.toString('hex'), conn, peerInfo })
+        if (rejected && !turnedAway.has(rejected)) {
+          turnedAway.add(rejected)
+          console.log(chalk.gray(`// [${pin.label || pin.value}] another device is waiting. check with them, then allow it in: 0x0 web`))
+        }
+        if (!peer) return
+      }
 
       // 公開鍵で連絡先を自動識別・保存（送信者番号は不明なので 'unknown'）
       const pubKeyHex = conn.remotePublicKey?.toString('hex') ?? null

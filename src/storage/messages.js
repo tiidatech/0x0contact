@@ -2,7 +2,9 @@ import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { hashPin } from '../core/pin.js'
-import { dataPath, appendPrivate } from './home.js'
+import { contactLogFile } from '../core/contact-history.js'
+import { DATA_DIR, dataPath, appendPrivate } from './home.js'
+import { ensureHistoryMigrated } from './history-migration.js'
 
 const BASE = dataPath('messages')
 
@@ -10,6 +12,7 @@ const BASE = dataPath('messages')
 const historyOff = () => process.env.ZX0_HISTORY === 'off'
 
 function dirForPin(pinValue) {
+  ensureHistoryMigrated()
   return path.join(BASE, hashPin(pinValue))
 }
 
@@ -20,17 +23,35 @@ function logFile(pinValue, pubKeyHex = null) {
   return path.join(base, 'log.jsonl')
 }
 
-export function append(pinValue, { from, content, isMine, type, filename, mimeType, pubKeyHex = null } = {}) {
+function contactLog(contactId) {
+  ensureHistoryMigrated()
+  return contactLogFile(path, DATA_DIR, contactId)
+}
+
+// The rest of this file comes in two kinds: by my own PIN (append, list, …) and by contact id
+// (appendContact, listContact, …), in separate directories so they can never mix (ADR 0012).
+
+// `timestamp` / `localId` (optional): an own message delivered later keeps the time it was sent
+// and the id the UI knows it by (ADR 0010).
+export function append(pinValue, message = {}) {
+  appendTo(logFile(pinValue, message.pubKeyHex), message)
+}
+
+export function appendContact(contactId, message = {}) {
+  appendTo(contactLog(contactId), { ...message, pubKeyHex: null })
+}
+
+function appendTo(file, { from, content, isMine, type, filename, mimeType, pubKeyHex = null, timestamp = null, localId = null }) {
   if (historyOff()) return
-  const file = logFile(pinValue, pubKeyHex)
   const safeFrom = String(from || '').replace(/[\n\r]/g, '').slice(0, 100)
   const safeContent = content != null ? String(content).slice(0, 65536) : undefined
   const record = {
     id: randomUUID(),
     from: safeFrom,
-    timestamp: Date.now(),
+    timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
     isMine
   }
+  if (typeof localId === 'string' && localId) record.localId = localId.slice(0, 64)
   if (pubKeyHex) record.pubKeyHex = pubKeyHex
   if (safeContent !== undefined) record.content = safeContent
   if (type) record.type = String(type).slice(0, 20)
@@ -40,7 +61,19 @@ export function append(pinValue, { from, content, isMine, type, filename, mimeTy
 }
 
 export function list(pinValue, limit = 100, pubKeyHex = null) {
-  const file = logFile(pinValue, pubKeyHex)
+  return listFrom(logFile(pinValue, pubKeyHex), limit)
+}
+
+export function listContact(contactId, limit = 100) {
+  return listFrom(contactLog(contactId), limit)
+}
+
+// The chat is gone with the contact.
+export function removeContact(contactId) {
+  fs.rmSync(path.dirname(contactLog(contactId)), { recursive: true, force: true })
+}
+
+function listFrom(file, limit) {
   if (historyOff() || !fs.existsSync(file)) return []
   return fs.readFileSync(file, 'utf8')
     .split('\n')

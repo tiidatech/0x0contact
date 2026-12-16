@@ -64,11 +64,13 @@ test('destroying the client does not schedule a reconnect', () => {
   assert.equal(page.timers.length, 0)
 })
 
-function ui() {
+function ui(extra = {}) {
   const handlers = new Map()
   const sends = []
-  const save = { addEventListener(event, handler) { this[event] = handler } }
-  const elements = new Map([['app', { innerHTML: '' }], ['btn-save-pin', save]])
+  const button = () => ({ addEventListener(event, handler) { this[event] = handler } })
+  const save = button()
+  const connect = button()
+  const elements = new Map([['app', { innerHTML: '' }], ['btn-save-pin', save], ['btn-do-connect', connect], ...Object.entries(extra)])
   const context = vm.createContext({
     exports: {}, crypto, console,
     require(name) {
@@ -85,8 +87,8 @@ function ui() {
     },
     setTimeout() {}, setInterval() {}, clearInterval() {}
   })
-  vm.runInContext(`${mainCode}\nglobalThis.testState = state`, context)
-  return { state: context.testState, handlers, sends, save }
+  vm.runInContext(`${mainCode}\nglobalThis.testState = state\nglobalThis.testPinAddress = pinAddress`, context)
+  return { state: context.testState, pinAddress: context.testPinAddress, handlers, sends, save, connect }
 }
 
 test('saving a PIN submits the exact value shown in the form', () => {
@@ -129,6 +131,23 @@ test('number renewal clears PIN state while preserving contact conversations', (
   assert.ok(page.state.contactMessages['contact-id'])
 })
 
+test('another device: banner with its exact key to trust or keep out; writing still queues', () => {
+  const app = { innerHTML: '' }
+  const buttons = Object.fromEntries(['btn-consent-allow', 'btn-consent-deny'].map(id => [id, { dataset: { key: 'ab'.repeat(32) }, addEventListener(_, fn) { this.click = () => fn({ currentTarget: this }) } }]))
+  const page = ui({ app, ...buttons })
+  page.state.activePin = { id: 'pin', value: 'c0ffee', label: 'ann' }
+  page.state.screen = 'chat'
+  page.handlers.get('peer.status')({ pinId: 'pin', status: 'changed', peer: { key: 'ab'.repeat(32), consent: 'unknown', keyChanged: true } })
+  assert.match(app.innerHTML, /device changed/)
+  assert.match(app.innerHTML, new RegExp(`data-key="${'ab'.repeat(32)}">// trust new device<`))
+  assert.match(app.innerHTML, />\/\/ keep out</)
+  assert.match(app.innerHTML, /placeholder="message\.\.\."/)
+  buttons['btn-consent-allow'].click()
+  assert.deepEqual({ ...page.sends.at(-1).payload }, { pinId: 'pin', contactId: undefined, expectedKey: 'ab'.repeat(32), consent: 'allowed' })
+  page.handlers.get('peer.status')({ pinId: 'pin', status: 'disconnected' })
+  assert.doesNotMatch(app.innerHTML, /trust new device/)
+})
+
 test('lobby sent events update the matching peer message', () => {
   const page = ui()
   page.state.messages['pin:abcdef0123456789'] = [{ localId: 'sent-id', status: 'queued' }]
@@ -136,4 +155,21 @@ test('lobby sent events update the matching peer message', () => {
   page.handlers.get('message.sent')({ pinId: 'pin', pubKeyHex: 'abcdef0123456789'.repeat(4), localId: 'sent-id', data: {} })
   assert.equal(page.state.messages['pin:abcdef0123456789'][0].status, 'delivered')
   assert.equal(page.state.messages.pin[0].status, 'queued')
+})
+
+test('the connect field accepts a pasted address link or the legacy form', () => {
+  for (const pasted of ['https://0x0.contact/a#0x0-293-4471-0038/c0ffee', ' 0x0://0x0-293-4471-0038/c0ffee ']) {
+    const page = ui({ 'connect-number': { value: pasted }, 'connect-pin': { value: '' }, 'connect-label': { value: 'alex' } })
+    page.connect.click()
+    assert.equal(page.sends[0].cmd, 'chat.start')
+    assert.equal(page.sends[0].payload.theirNumber, '0x0-293-4471-0038')
+    assert.equal(page.sends[0].payload.theirPin, 'c0ffee')
+    assert.equal(page.sends[0].payload.label, 'alex')
+  }
+})
+
+test('copy buttons share the address link', () => {
+  const page = ui()
+  page.state.number = '0x0-293-4471-0038'
+  assert.equal(page.pinAddress({ value: 'c0ffee' }), 'https://0x0.contact/a#0x0-293-4471-0038/c0ffee')
 })

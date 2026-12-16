@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { contactDirName } from '../core/contact-history.js'
 import { hashPin } from '../core/pin.js'
 import { isValidIdentityAnchor } from '../core/identity-anchor.js'
 import {
@@ -277,19 +278,20 @@ function inspectIdentity(directory, state) {
 
 function inspectContacts(directory, state) {
   const result = readJson(path.join(directory, 'contacts.json'), state, 'contacts')
-  if (!result.exists) return { total: 0, withRoute: 0, unknownSender: 0, malformed: 0, duplicates: 0, routes: [] }
+  if (!result.exists) return { total: 0, withRoute: 0, unknownSender: 0, malformed: 0, duplicates: 0, routes: [], ids: [] }
   if (!Array.isArray(result.value)) {
     state.malformedFiles.add('contacts')
     state.issues.add('malformed-record')
-    return { total: 0, withRoute: 0, unknownSender: 0, malformed: 1, duplicates: 0, routes: [] }
+    return { total: 0, withRoute: 0, unknownSender: 0, malformed: 1, duplicates: 0, routes: [], ids: [] }
   }
   if (result.value.length > MAX_PREFLIGHT_JSON_RECORDS) {
     markResourceLimit(state, 'contacts')
-    return { total: result.value.length, withRoute: 0, unknownSender: 0, malformed: 0, duplicates: 0, routes: [] }
+    return { total: result.value.length, withRoute: 0, unknownSender: 0, malformed: 0, duplicates: 0, routes: [], ids: [] }
   }
 
   const seen = new Set()
   const routes = []
+  const ids = []
   let withRoute = 0
   let unknownSender = 0
   let malformed = 0
@@ -303,6 +305,7 @@ function inspectContacts(directory, state) {
       seen.add(key)
       seen.add(`id:${contact.id}`)
       routes.push(contact.theirPin)
+      ids.push(contact.id)
       continue
     }
     if (contactIsUnknownSender(contact)) {
@@ -313,6 +316,7 @@ function inspectContacts(directory, state) {
       seen.add(key)
       seen.add(`id:${contact.id}`)
       routes.push(contact.theirPin)
+      ids.push(contact.id)
       continue
     }
     malformed++
@@ -327,7 +331,8 @@ function inspectContacts(directory, state) {
     unknownSender,
     malformed,
     duplicates,
-    routes
+    routes,
+    ids
   }
 }
 
@@ -464,6 +469,39 @@ function inspectMessageDirectory(directory, knownTopics, lobbyTopics, state) {
   return { directLogs, requestLogs, orphanTopics, records, malformedRecords }
 }
 
+// contact-messages/<contact id>/log.jsonl (ADR 0012); added to the counts of `messages`.
+function inspectContactHistory(directory, contactIds, messages, state) {
+  const root = path.join(directory, 'contact-messages')
+  const kind = entryKind(root)
+  if (kind === 'missing') return
+  if (kind !== 'directory') {
+    markMalformed(state, 'messages')
+    return
+  }
+  const known = new Set(contactIds.map(contactDirName))
+  for (const entry of readDirectoryBounded(root, state, 'messages') ?? []) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) {
+      markMalformed(state, 'messages')
+      continue
+    }
+    if (!known.has(entry.name)) {
+      messages.orphanTopics++
+      state.issues.add('orphan-topic-directory')
+    }
+    for (const child of readDirectoryBounded(path.join(root, entry.name), state, 'messages') ?? []) {
+      if (child.isSymbolicLink() || !child.isFile() || child.name !== 'log.jsonl') {
+        markMalformed(state, 'messages')
+        continue
+      }
+      const result = readJsonLines(path.join(root, entry.name, child.name), state, 'message-log', validMessage)
+      if (result.malformedFile) continue
+      messages.directLogs++
+      messages.records += result.valid
+      messages.malformedRecords += result.malformed
+    }
+  }
+}
+
 function inspectQueue(directory, state) {
   const result = readJsonLines(path.join(directory, 'queue.jsonl'), state, 'queue', validQueueRecord)
   return { records: result.valid, malformed: result.malformed }
@@ -491,6 +529,7 @@ export function preflightLegacyMigration(
     ...contacts.routes.map(pin => hashPin(pin))
   ])
   const messages = inspectMessageDirectory(directory, knownTopics, pins.lobbyValues, state)
+  inspectContactHistory(directory, contacts.ids, messages, state)
   const queue = inspectQueue(directory, state)
 
   let status = 'ready'

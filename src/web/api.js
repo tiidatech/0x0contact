@@ -3,19 +3,25 @@ import { randomUUID } from 'crypto'
 import { createSwarm, openChannel } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage, createFileMessage, createPinMigrate, parseMessage } from '../core/message.js'
+import { createAckSender, createHello, isFrameId, receiveFrame, safeWrite } from '../core/legacy-ack.js'
 import { generatePin } from '../core/pin.js'
 import { scheduleAt, parseExpiry } from '../core/expiry.js'
 import { NUMBER_RE, PIN_RE } from '../core/uri.js'
+import { admitPeer } from '../core/peer-gate.js'
 import * as trustStore from '../storage/trust.js'
 
 const { CONSENT } = trustStore
-import { notifyRecipient, queueNotificationSync } from '../core/notification-client.js'
+import { queueNotificationSync } from '../core/notification-client.js'
+import { createNotifyScheduler, parsePushCapFrame } from '../core/push-cap.js'
+import { pushSendingEnabled, sendNotify } from '../core/push-notify.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import * as messagesStore from '../storage/messages.js'
 import * as contactsStore from '../storage/contacts.js'
 import * as queueStore from '../storage/queue.js'
 import * as notificationStore from '../storage/notification.js'
+import * as seenIds from '../storage/seen-legacy.js'
+import * as pushCaps from '../storage/push-caps.js'
 
 
 function validateLabel(v) {
@@ -40,6 +46,17 @@ function validateFilename(v) {
   return path.basename(v).slice(0, 255) || 'file'
 }
 
+// Hello timeouts must not keep a short-lived process (the MCP server, tests) alive.
+function unrefTimer(fn, ms) {
+  const timer = setTimeout(fn, ms)
+  timer?.unref?.()
+  return timer
+}
+
+// After a contact's connection dropped or another device answered, look again: these waits, then
+// the last one repeated, until the known device is connected.
+const LOOKUP_MS = [2000, 5000, 15_000, 30_000, 60_000, 120_000, 300_000]
+
 export function createApiHandler(ws) {
   const connections = new Map()        // pinId → { swarm, conn }
   const lobbyConnections = new Map()   // pinId → { swarm, conns: Map<pubKeyHex, conn> }
@@ -47,8 +64,87 @@ export function createApiHandler(ws) {
   const messageQueue = new Map()       // pinId → [{ id, content, timestamp }]
   const expiryTimers = new Map()
   const onceConsumed = new Set()
+  // Outcome of own legacy messages that left the outbox (ADR 0010): localId → 'delivered'
+  // (ACKed) or 'sent' (written to a peer without ACK support). Bounded; read by deliveryStatus.
+  const outcomes = new Map()
+  const pinSeenKey = pin => `pin:${pin.id}:${pin.valueHash}`
+  const lobbySeenKey = (pin, shortKey) => `lobby:${pin.id}:${pin.valueHash}:${shortKey}`
+  const contactSeenKey = contactId => `contact:${contactId}`
 
   queueNotificationSync()
+
+  // Opt-in push, sender side (docs/adr/0011): a peer that gave me its capability is asked to
+  // be woken when a message for it is still waiting ~8 s later and it is not connected.
+  const pushNotifier = createNotifyScheduler({
+    capFor: channel => pushCaps.get(channel),
+    isConnected: channel => !!channelEntry(channel)?.conn,
+    oldestPending: channel => oldestPending(channel),
+    // The peer's preview fields and the newest waiting message, sealed to the peer's device.
+    send: (cap, channel) => sendNotify(cap, { preview: pushCaps.entry(channel), text: newestPendingText(channel) }),
+    enabled: () => pushSendingEnabled(),
+    setTimer: unrefTimer
+  })
+
+  // channel key ('pin:<id>:<valueHash>' or 'contact:<id>', as for seen ids) → connection entry
+  function channelEntry(channel) {
+    if (channel.startsWith('contact:')) return contactConnections.get(channel.slice('contact:'.length))
+    const [, pinId, valueHash] = channel.split(':')
+    const entry = connections.get(pinId)
+    return entry?.pinValueHash === valueHash ? entry : null
+  }
+
+  // When the oldest message still waiting on a channel was queued, or null.
+  function oldestPending(channel) {
+    let items
+    if (channel.startsWith('contact:')) {
+      const contact = contactsStore.findById(channel.slice('contact:'.length))
+      items = contact ? queueStore.loadAll().filter(i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin) : []
+    } else {
+      const [, pinId, valueHash] = channel.split(':')
+      items = (messageQueue.get(pinId) || []).filter(item => item.pinValueHash === valueHash)
+    }
+    const times = items.map(i => i.timestamp).filter(Number.isFinite)
+    return times.length ? Math.min(...times) : null
+  }
+
+  // The newest message still waiting on a channel, or ''.
+  function newestPendingText(channel) {
+    let items
+    if (channel.startsWith('contact:')) {
+      const contact = contactsStore.findById(channel.slice('contact:'.length))
+      items = contact ? queueStore.loadAll().filter(i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin) : []
+    } else {
+      const [, pinId, valueHash] = channel.split(':')
+      items = (messageQueue.get(pinId) || []).filter(item => item.pinValueHash === valueHash)
+    }
+    let newest = null
+    for (const item of items) {
+      if (typeof item.content === 'string' && Number.isFinite(item.timestamp) && (!newest || item.timestamp >= newest.timestamp)) newest = item
+    }
+    return newest ? newest.content : ''
+  }
+
+  function storePushCap(channel, msg) {
+    pushCaps.apply(channel, parsePushCapFrame(msg))
+  }
+
+  // peer.status for a direct PIN ({ pinId }) or contact ({ contactId }). While another device
+  // waits for a decision and the known one is away, that is the status: "changed", with the
+  // waiting device as `peer`.
+  function sendStatus(target, channelId, status, peer) {
+    const other = status === 'connected' ? null : trustStore.waiting(channelId)
+    if (other) sendEvent('peer.status', { ...target, status: 'changed', peer: { key: other.key, consent: CONSENT.unknown, keyChanged: true } })
+    else sendEvent('peer.status', { ...target, status, ...(peer ? { peer } : {}) })
+  }
+
+  // Admit the known device, or say that another one was turned away. null: do not use `conn`.
+  function admit(target, entry, conn, peerInfo) {
+    const { peer, rejected } = admitPeer({ channelId: entry.channelId, conn, peerInfo })
+    if (peer) return peer
+    if (rejected) sendEvent('peer.waiting', { ...target, key: rejected })
+    if (!entry.conn) sendStatus(target, entry.channelId, 'disconnected')
+    return null
+  }
 
   function sendEvent(event, payload = {}) {
     if (ws.readyState !== ws.OPEN) return
@@ -56,6 +152,10 @@ export function createApiHandler(ws) {
   }
 
   function clearPinQueue(pinId, pinValueHash = null) {
+    const suffix = pinValueHash === null ? '' : pinValueHash
+    seenIds.dropPrefix(`pin:${pinId}:${suffix}`)
+    seenIds.dropPrefix(`lobby:${pinId}:${suffix}`)
+    pushCaps.dropPrefix(`pin:${pinId}:${suffix}`)
     if (pinValueHash === null) {
       messageQueue.delete(pinId)
       queueStore.removeByPinId(pinId)
@@ -73,6 +173,9 @@ export function createApiHandler(ws) {
   function clearAllPinQueues() {
     messageQueue.clear()
     queueStore.removeAllPinMessages()
+    seenIds.dropPrefix('pin:')
+    seenIds.dropPrefix('lobby:')
+    pushCaps.dropPrefix('pin:')
   }
 
   async function destroyPinConnections(pinId) {
@@ -83,6 +186,7 @@ export function createApiHandler(ws) {
     const direct = connections.get(pinId)
     if (direct) {
       connections.delete(pinId)
+      direct.sender.close()
       await direct.swarm.destroy().catch(() => {})
       sendEvent('peer.status', { pinId, status: 'disconnected' })
     }
@@ -184,12 +288,10 @@ export function createApiHandler(ws) {
 
   async function shutdown() {
     await destroyAllPinConnections()
-    for (const { swarm } of contactConnections.values()) {
-      await swarm.destroy().catch(() => {})
-    }
-    contactConnections.clear()
+    for (const contactId of [...contactConnections.keys()]) await closeContactConnection(contactId)
     for (const timer of expiryTimers.values()) timer.cancel()
     expiryTimers.clear()
+    pushNotifier.close()
   }
 
   ws.on('close', shutdown)
@@ -211,7 +313,7 @@ export function createApiHandler(ws) {
         if (pin.type === 'lobby') {
           sendEvent('lobby.threads', { pinId, data: messagesStore.listLobbyThreads(pin.value) })
         } else {
-          sendEvent('messages.list', { pinId, data: messagesStore.list(pin.value) })
+          sendEvent('messages.list', { pinId, data: withQueued(messagesStore.list(pin.value), queuedForPin(pin)) })
         }
         await listen(pin)
         break
@@ -225,7 +327,7 @@ export function createApiHandler(ws) {
         }
         const safeContent = validateContent(content)
         if (!safeContent) return
-        const localId = msg.localId || randomUUID()
+        const localId = isFrameId(msg.localId) ? msg.localId : randomUUID()
         const senderIdentity = identityStore.load()
 
         // 玄関PIN: pubKeyHex 指定で特定接続者に送信
@@ -274,20 +376,17 @@ export function createApiHandler(ws) {
           await destroyPinConnections(pinId)
           entry = null
         }
-        if (!entry?.conn) {
-          const pending = messageQueue.get(pinId) || []
-          pending.push({ id: localId, content: safeContent, timestamp: Date.now(), pinValueHash: pin.valueHash })
-          messageQueue.set(pinId, pending)
-          queueStore.append({ type: 'pin', pinId, pinValueHash: pin.valueHash, content: safeContent, localId })
-          sendEvent('message.queued', { pinId, localId })
-          return { status: 'queued' }
-        }
         // Never write to a peer this channel does not trust (key changed or not allowed).
-        if (!trusted(entry)) return { status: 'untrusted', peer: entry.peer }
-        entry.conn.write(createMessage(safeContent))
-        messagesStore.append(pin.value, { from: senderIdentity.number, content: safeContent, isMine: true })
-        sendEvent('message.sent', { pinId, localId, data: { content: safeContent, isMine: true, timestamp: Date.now(), status: 'delivered' } })
-        return { status: 'sent' }
+        if (entry?.conn && !trusted(entry)) return { status: 'untrusted', peer: entry.peer }
+        // Always through the outbox: it stays queued until the peer ACKs it (ADR 0010).
+        const queued = queueStore.append({ type: 'pin', pinId, pinValueHash: pin.valueHash, content: safeContent, localId })
+        const pending = messageQueue.get(pinId) || []
+        pending.push({ id: queued.id, content: safeContent, timestamp: queued.timestamp, pinValueHash: pin.valueHash })
+        messageQueue.set(pinId, pending)
+        sendEvent('message.queued', { pinId, localId })
+        pushNotifier.queued(pinSeenKey(pin))
+        if (entry?.conn) entry.sender.flush(entry.conn)
+        return { status: deliveryStatus(localId), localId }
       }
 
       case 'pin.create': {
@@ -321,7 +420,7 @@ export function createApiHandler(ws) {
         break
       }
 
-      // Allow or deny whoever is connected now; `expectedKey` is the key the user was shown.
+      // Allow or deny the connected or the waiting device; `expectedKey` is the key the user was shown.
       case 'peer.consent': {
         const { contactId, expectedKey, consent } = msg
         if (consent !== CONSENT.allowed && consent !== CONSENT.denied) return
@@ -409,7 +508,8 @@ export function createApiHandler(ws) {
         const contact = contactsStore.create({ theirNumber: safeNumber, theirPin: safePin, label: validateLabel(msg.label) })
         sendEvent('chat.started', { contactId: contact.id, data: contact })
         sendEvent('contacts.list', { data: buildContacts() })
-        const cMsgs = messagesStore.list(contact.theirPin)
+        // Queued contact messages are not listed: the web UI shows them when contact.message.sent arrives.
+        const cMsgs = messagesStore.listContact(contact.id)
         sendEvent('contact.messages.list', { contactId: contact.id, data: cMsgs })
         if (!contactConnections.has(contact.id)) await openContactConnection(contact)
         return contact
@@ -422,19 +522,14 @@ export function createApiHandler(ws) {
         const contact = contactsStore.findById(contactId)
         if (!contact) return
         const cEntry = contactConnections.get(contactId)
-        if (!cEntry?.conn) {
-          queueStore.append({ type: 'contact', theirNumber: contact.theirNumber, pin: contact.theirPin, content: safeCContent })
-          sendEvent('message.queued', { contactId })
-          return { status: 'queued' }
-        }
-        if (!trusted(cEntry)) return { status: 'untrusted', peer: cEntry.peer }
-        cEntry.conn.write(createMessage(safeCContent))
-        const me = identityStore.load()
-        messagesStore.append(contact.theirPin, { from: me.number, content: safeCContent, isMine: true })
-        sendEvent('contact.message.sent', { contactId, data: { content: safeCContent, isMine: true, timestamp: Date.now() } })
-        // 相手に通知を送る（バックグラウンド、失敗は無視）
-        notifyRecipient(contact.theirNumber, contact.theirPin)
-        return { status: 'sent' }
+        if (cEntry?.conn && !trusted(cEntry)) return { status: 'untrusted', peer: cEntry.peer }
+        // Always through the outbox; 'contact.message.sent' follows on delivery (ADR 0010).
+        const localId = isFrameId(msg.localId) ? msg.localId : randomUUID()
+        queueStore.append({ type: 'contact', theirNumber: contact.theirNumber, pin: contact.theirPin, content: safeCContent, localId })
+        sendEvent('message.queued', { contactId, localId })
+        pushNotifier.queued(contactSeenKey(contactId))
+        if (cEntry?.conn) cEntry.sender.flush(cEntry.conn)
+        return { status: deliveryStatus(localId), localId }
       }
 
       case 'contacts.list':
@@ -459,12 +554,21 @@ export function createApiHandler(ws) {
 
       case 'contact.remove': {
         const { contactId: removeId } = msg
-        if (contactConnections.has(removeId)) {
-          const { swarm } = contactConnections.get(removeId)
-          await swarm.destroy().catch(() => {})
-          contactConnections.delete(removeId)
-        }
+        await closeContactConnection(removeId)
+        const removed = contactsStore.findById(removeId)
         contactsStore.remove(removeId)
+        if (removed) {
+          messagesStore.removeContact(removed.id)
+          // A record of my own address (`chat` makes one) shares its channel with my PIN.
+          if (removed.theirNumber !== identityStore.load()?.number) {
+            trustStore.forget(channelSecret(removed.theirNumber, removed.theirPin).toString('hex'))
+          }
+        }
+        if (typeof removeId === 'string') {
+          seenIds.dropPrefix(contactSeenKey(removeId))
+          pushCaps.apply(contactSeenKey(removeId), { cap: null })
+          pushNotifier.forget(contactSeenKey(removeId))
+        }
         sendEvent('contact.removed', { contactId: removeId })
         sendEvent('contacts.list', { data: buildContacts() })
         break
@@ -478,28 +582,30 @@ export function createApiHandler(ws) {
     if (!identity || !pinsStore.isCurrentActive(pin)) return
 
     const topic = channelSecret(identity.number, pin.value)
-    const entry = { swarm: null, conn: null, pinValueHash: pin.valueHash, channelId: topic.toString('hex') }
+    const entry = { swarm: null, conn: null, pinValueHash: pin.valueHash, channelId: topic.toString('hex'), sender: pinSender(pin) }
     connections.set(pin.id, entry)
     schedulePinExpiry(pin)
 
-    sendEvent('peer.status', { pinId: pin.id, status: 'connecting' })
+    const target = { pinId: pin.id }
+    sendStatus(target, entry.channelId, 'connecting')
 
-    const onConnection = (conn) => {
+    const onConnection = (conn, peerInfo) => {
       conn.on('error', () => {})
-      const peer = connectionPeer(entry.channelId, conn, CONSENT.allowed)
-      if (connections.get(pin.id) !== entry || !pinsStore.isCurrentActive(pin) || !peer) {
+      if (connections.get(pin.id) !== entry || !pinsStore.isCurrentActive(pin)) {
         conn.destroy?.()
         return
       }
+      const peer = admit(target, entry, conn, peerInfo)
+      if (!peer) return
       entry.conn = conn
       entry.peer = peer
+      entry.sender.attach(conn)
 
-      sendEvent('peer.status', { pinId: pin.id, status: 'connected', peer })
-      // Queued messages only go to the peer this channel trusts.
-      if (peer.consent === CONSENT.allowed) flushMessageQueue(pin, conn)
+      sendStatus(target, entry.channelId, 'connected', peer)
+      flushMessageQueue(pin, conn)
 
       conn.on('data', async (data) => {
-        if (connections.get(pin.id) !== entry) return
+        if (connections.get(pin.id) !== entry || !trusted(entry)) return
         if (!pinsStore.isCurrentActive(pin)) {
           await expirePin(pin)
           return
@@ -507,16 +613,27 @@ export function createApiHandler(ws) {
         const msg = parseMessage(data)
         if (!msg) return
 
-        if (msg.type === 'message' && typeof msg.content === 'string') {
-          messagesStore.append(pin.value, {
-            from: 'peer', content: msg.content, isMine: false
+        if (msg.type === 'hello') {
+          entry.sender.onHello(conn, msg)
+        } else if (msg.type === 'ack') {
+          entry.sender.onAck(conn, msg)
+        } else if (msg.type === 'push-cap') {
+          storePushCap(pinSeenKey(pin), msg)
+        } else if (msg.type === 'message' && typeof msg.content === 'string') {
+          const result = receiveFrame({
+            msg, conn, seen: seenIds, channel: pinSeenKey(pin),
+            store: () => {
+              messagesStore.append(pin.value, {
+                from: 'peer', content: msg.content, isMine: false
+              })
+              sendEvent('message.received', {
+                pinId: pin.id,
+                peer,
+                data: { content: msg.content, isMine: false, timestamp: Date.now() }
+              })
+            }
           })
-          sendEvent('message.received', {
-            pinId: pin.id,
-            peer,
-            data: { content: msg.content, isMine: false, timestamp: Date.now() }
-          })
-          await consumeOnce(pin)
+          if (result === 'stored') await consumeOnce(pin)
         } else if (msg.type === 'file' && typeof msg.data === 'string') {
           messagesStore.append(pin.value, {
             from: 'peer', type: 'file', filename: msg.filename, mimeType: msg.mimeType, isMine: false
@@ -537,9 +654,15 @@ export function createApiHandler(ws) {
       })
 
       conn.on('close', () => {
-        if (connections.get(pin.id) !== entry || entry.conn !== conn) return
+        if (connections.get(pin.id) !== entry) return
+        entry.sender.detach(conn)
+        if (entry.conn !== conn) {
+          // A duplicate closed: what was in flight on it goes out on the live connection.
+          if (entry.conn && trusted(entry)) flushMessageQueue(pin, entry.conn)
+          return
+        }
         entry.conn = null
-        sendEvent('peer.status', { pinId: pin.id, status: 'disconnected' })
+        sendStatus(target, entry.channelId, 'disconnected')
       })
     }
     entry.swarm = openChannel(topic, onConnection)
@@ -572,6 +695,8 @@ export function createApiHandler(ws) {
       }
       conns.set(pubKeyHex, conn)
       entry.peers.set(pubKeyHex, peer)
+      // Requesters' messages are ACKed (ADR 0010); replies on a public PIN are written as before.
+      safeWrite(conn, createHello())
 
       sendEvent('lobby.connected', { pinId: pin.id, pubKeyHex })
 
@@ -587,14 +712,19 @@ export function createApiHandler(ws) {
 
         if (msg.type === 'message' && typeof msg.content === 'string') {
           const shortKey = pubKeyHex.slice(0, 16)
-          messagesStore.append(pin.value, {
-            from: 'peer', content: msg.content, isMine: false, pubKeyHex: shortKey
+          const result = receiveFrame({
+            msg, conn, seen: seenIds, channel: lobbySeenKey(pin, shortKey),
+            store: () => {
+              messagesStore.append(pin.value, {
+                from: 'peer', content: msg.content, isMine: false, pubKeyHex: shortKey
+              })
+              sendEvent('lobby.message', {
+                pinId: pin.id, pubKeyHex, shortKey, peer,
+                data: { content: msg.content, isMine: false, timestamp: Date.now() }
+              })
+            }
           })
-          sendEvent('lobby.message', {
-            pinId: pin.id, pubKeyHex, shortKey, peer,
-            data: { content: msg.content, isMine: false, timestamp: Date.now() }
-          })
-          await consumeOnce(pin)
+          if (result === 'stored') await consumeOnce(pin)
         } else if (msg.type === 'file' && typeof msg.data === 'string') {
           const shortKey = pubKeyHex.slice(0, 16)
           messagesStore.append(pin.value, {
@@ -615,8 +745,9 @@ export function createApiHandler(ws) {
         } else if (msg.type === 'pin_migrate') {
           // 受け取り側: コンタクト情報を自動更新
           const contact = contactsStore.findByPublicKey(pubKeyHex)
-          if (contact && msg.newPin) {
-            contactsStore.updatePin(contact.id, msg.newPin)
+          const newPin = validatePin(msg.newPin)
+          if (contact && newPin) {
+            contactsStore.updatePin(contact.id, newPin)
             sendEvent('contacts.list', { data: buildContacts() })
           }
         }
@@ -633,6 +764,7 @@ export function createApiHandler(ws) {
     entry.discovery = entry.swarm.join(topic, { server: true, client: true })
   }
 
+  // Write what waits for this PIN on `conn` (the sender keeps it until the peer ACKs).
   function flushMessageQueue(pin, conn) {
     const pending = messageQueue.get(pin.id)
     if (!pending || pending.length === 0) return
@@ -640,18 +772,83 @@ export function createApiHandler(ws) {
       clearPinQueue(pin.id, pin.valueHash)
       return
     }
-    const senderIdentity = identityStore.load()
-    for (const queued of pending) {
-      if (queued.pinValueHash !== pin.valueHash) {
-        queueStore.remove(queued.id)
-        continue
-      }
-      conn.write(createMessage(queued.content))
-      if (senderIdentity) messagesStore.append(pin.value, { from: senderIdentity.number, content: queued.content, isMine: true })
-      sendEvent('message.delivered', { pinId: pin.id, localId: queued.id })
-      queueStore.remove(queued.id)
+    const stale = pending.filter(queued => queued.pinValueHash !== pin.valueHash)
+    for (const queued of stale) queueStore.remove(queued.id)
+    if (stale.length) messageQueue.set(pin.id, pending.filter(queued => queued.pinValueHash === pin.valueHash))
+    connections.get(pin.id)?.sender.flush(conn)
+  }
+
+  function recordOutcome(localId, acked) {
+    outcomes.set(localId, acked ? 'delivered' : 'sent')
+    if (outcomes.size > 1000) outcomes.delete(outcomes.keys().next().value)
+  }
+
+  // Outgoing legacy messages wait in the outbox until the peer ACKs them, or until written
+  // when the peer never says hello (an older client). ADR 0010.
+  function pinSender(pin) {
+    return createAckSender({
+      pending: () => (messageQueue.get(pin.id) || []).filter(item => item.pinValueHash === pin.valueHash),
+      encode: item => createMessage(item.content, item.id),
+      delivered: (item, { acked }) => {
+        const rest = (messageQueue.get(pin.id) || []).filter(i => i.id !== item.id)
+        if (rest.length) messageQueue.set(pin.id, rest)
+        else messageQueue.delete(pin.id)
+        queueStore.remove(item.id)
+        const me = identityStore.load()
+        if (me) messagesStore.append(pin.value, { from: me.number, content: item.content, isMine: true, timestamp: item.timestamp, localId: item.id })
+        recordOutcome(item.id, acked)
+        sendEvent('message.delivered', { pinId: pin.id, localId: item.id, acked })
+      },
+      setTimer: unrefTimer
+    })
+  }
+
+  function contactSender(contact) {
+    const matches = i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin
+    return createAckSender({
+      pending: () => queueStore.loadAll().filter(matches),
+      encode: item => createMessage(item.content, item.id),
+      delivered: (item, { acked }) => {
+        queueStore.remove(item.id)
+        const me = identityStore.load()
+        if (me) messagesStore.appendContact(contact.id, { from: me.number, content: item.content, isMine: true, timestamp: item.timestamp, localId: item.id })
+        recordOutcome(item.id, acked)
+        sendEvent('contact.message.sent', {
+          contactId: contact.id,
+          localId: item.id,
+          acked,
+          data: { content: item.content, isMine: true, timestamp: item.timestamp, status: 'delivered' }
+        })
+      },
+      setTimer: unrefTimer
+    })
+  }
+
+  // How an own message left the outbox, or undefined while it is still in it.
+  function deliveryOutcome(localId) {
+    return outcomes.get(localId)
+  }
+
+  // 'delivered' (ACKed), 'sent' (written, no ACK yet, or a peer without ACK support) or 'queued'.
+  function deliveryStatus(localId) {
+    if (outcomes.has(localId)) return outcomes.get(localId)
+    for (const entry of [...connections.values(), ...contactConnections.values()]) {
+      if (entry.sender?.status(localId) === 'sent') return 'sent'
     }
-    messageQueue.delete(pin.id)
+    return 'queued'
+  }
+
+  function queuedForPin(pin) {
+    return queueStore.loadAll().filter(i => i.type === 'pin' && i.pinId === pin.id && i.pinValueHash === pin.valueHash)
+  }
+
+  // Stored history plus own messages still waiting in the outbox (status 'queued'), by time.
+  function withQueued(stored, queued) {
+    const me = identityStore.load()
+    return stored.concat(queued.map(item => ({
+      from: me?.number ?? '', content: item.content, isMine: true,
+      timestamp: item.timestamp, localId: item.id, status: 'queued'
+    }))).sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
   }
 
   function buildInbox() {
@@ -666,7 +863,7 @@ export function createApiHandler(ws) {
 
   function buildContacts() {
     return contactsStore.loadAll().map(c => {
-      const msgs = messagesStore.list(c.theirPin)
+      const msgs = messagesStore.listContact(c.id)
       const latest = msgs[msgs.length - 1] || null
       const unread = msgs.filter(m => !m.isMine).length
       return { ...c, messageCount: msgs.length, unread, latest }
@@ -676,62 +873,98 @@ export function createApiHandler(ws) {
   async function openContactConnection(contact) {
     const topic = channelSecret(contact.theirNumber, contact.theirPin)
     const swarm = createSwarm(topic)
-    contactConnections.set(contact.id, { swarm, conn: null, channelId: topic.toString('hex') })
+    const entry = { swarm, conn: null, channelId: topic.toString('hex'), sender: contactSender(contact), lookups: 0, lookupTimer: null }
+    contactConnections.set(contact.id, entry)
+    const target = { contactId: contact.id }
 
-    sendEvent('peer.status', { contactId: contact.id, status: 'connecting' })
+    sendStatus(target, entry.channelId, 'connecting')
 
-    swarm.join(topic, { server: false, client: true })
+    entry.discovery = swarm.join(topic, { server: false, client: true })
 
-    swarm.on('connection', (conn) => {
+    swarm.on('connection', (conn, peerInfo) => {
       conn.on('error', () => {})
-      const peer = connectionPeer(topic.toString('hex'), conn, CONSENT.allowed)
-      if (!peer) {
+      if (contactConnections.get(contact.id) !== entry) {
         conn.destroy?.()
         return
       }
-      const entry = contactConnections.get(contact.id)
-      if (entry) {
-        entry.conn = conn
-        entry.peer = peer
+      const peer = admit(target, entry, conn, peerInfo)
+      if (!peer) {
+        scheduleLookup(contact.id, entry)
+        return
       }
+      entry.conn = conn
+      entry.peer = peer
+      entry.sender.attach(conn)
 
-      sendEvent('peer.status', { contactId: contact.id, status: 'connected', peer })
-
-      // コンタクトキューのフラッシュ（信頼している相手にだけ）
-      const me = identityStore.load()
-      const contactQueue = peer.consent !== CONSENT.allowed ? [] : queueStore.loadAll()
-        .filter(i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin)
-      for (const item of contactQueue) {
-        conn.write(createMessage(item.content))
-        if (me) messagesStore.append(contact.theirPin, { from: me.number, content: item.content, isMine: true })
-        sendEvent('contact.message.sent', { contactId: contact.id, data: { content: item.content, isMine: true, timestamp: Date.now() } })
-        queueStore.remove(item.id)
-      }
+      sendStatus(target, entry.channelId, 'connected', peer)
+      entry.sender.flush(conn)
 
       conn.on('data', (data) => {
+        if (contactConnections.get(contact.id) !== entry || !trusted(entry)) return
+        entry.lookups = 0 // it talks to us, so it has not turned us away
         const msg = parseMessage(data)
-        if (!msg || msg.type !== 'message') return
+        if (!msg) return
+        if (msg.type === 'hello') return entry.sender.onHello(conn, msg)
+        if (msg.type === 'ack') return entry.sender.onAck(conn, msg)
+        if (msg.type === 'push-cap') return storePushCap(contactSeenKey(contact.id), msg)
+        if (msg.type !== 'message' || typeof msg.content !== 'string') return
 
-        messagesStore.append(contact.theirPin, {
-          from: contact.theirNumber, content: msg.content, isMine: false
-        })
+        receiveFrame({
+          msg, conn, seen: seenIds, channel: contactSeenKey(contact.id),
+          store: () => {
+            messagesStore.appendContact(contact.id, {
+              from: contact.theirNumber, content: msg.content, isMine: false
+            })
 
-        sendEvent('contact.message.received', {
-          contactId: contact.id,
-          peer,
-          data: { content: msg.content, isMine: false, timestamp: Date.now() }
+            sendEvent('contact.message.received', {
+              contactId: contact.id,
+              peer,
+              data: { content: msg.content, isMine: false, timestamp: Date.now() }
+            })
+          }
         })
       })
 
       conn.on('close', () => {
-        const entry = contactConnections.get(contact.id)
-        if (entry) entry.conn = null
-        sendEvent('peer.status', { contactId: contact.id, status: 'disconnected' })
+        entry.sender.detach(conn)
+        // A closing duplicate must not mark the live connection as gone; what was in
+        // flight on it goes out on the live one.
+        if (entry.conn !== conn) {
+          if (entry.conn && contactConnections.get(contact.id) === entry && trusted(entry)) entry.sender.flush(entry.conn)
+          return
+        }
+        entry.conn = null
+        if (contactConnections.get(contact.id) !== entry) return
+        sendStatus(target, entry.channelId, 'disconnected')
+        scheduleLookup(contact.id, entry)
       })
     })
   }
 
-  // The peer on a new connection: its key and consent, or null when it is denied
+  // Keep looking for the known device, ever less often. A connection they close
+  // without a word (we are the device they turned away) does not start the waits over.
+  function scheduleLookup(contactId, entry) {
+    if (entry.lookupTimer || entry.conn) return
+    const wait = LOOKUP_MS[Math.min(entry.lookups, LOOKUP_MS.length - 1)]
+    entry.lookups++
+    entry.lookupTimer = unrefTimer(() => {
+      entry.lookupTimer = null
+      if (contactConnections.get(contactId) !== entry || entry.conn) return
+      Promise.resolve(entry.discovery?.refresh({ client: true, server: false })).catch(() => {})
+      scheduleLookup(contactId, entry)
+    }, wait)
+  }
+
+  async function closeContactConnection(contactId) {
+    const entry = contactConnections.get(contactId)
+    if (!entry) return
+    contactConnections.delete(contactId)
+    clearTimeout(entry.lookupTimer)
+    entry.sender.close()
+    await entry.swarm.destroy().catch(() => {})
+  }
+
+  // A requester on a public PIN: its key and consent, or null when it is denied
   // (or when the trust store cannot be read, so nothing is trusted by accident).
   function connectionPeer(channelId, conn, firstConsent) {
     const key = conn.remotePublicKey?.toString('hex')
@@ -748,35 +981,75 @@ export function createApiHandler(ws) {
     return entry.peer?.consent === CONSENT.allowed
   }
 
-  // Set consent for the connected peer on a channel; allowing re-pins its current key.
-  // `expectedKey` (full key or a prefix the caller was shown) must match the peer
-  // connected now, so a different peer that connected in the meantime is never pinned.
+  // Decide about a device on a channel: the one connected now, or on a direct PIN or contact the
+  // one that was turned away and waits. `expectedKey` is its full key as the caller was shown it,
+  // so a device that came later is never trusted by mistake. Returns the peer, or null when the
+  // key is neither of them (nothing changes then).
   // The peer object is shared with the connection's handlers, so it is updated in place.
   function setConsent({ pinId, contactId, pubKeyHex, expectedKey, consent }) {
-    const lobby = pinId && lobbyConnections.get(pinId)
-    let channelId, peer, conn
+    if (!expectedKey) return null
+    const lobby = pinId && pinsStore.findById(pinId)?.type === 'lobby'
     if (lobby) {
-      if (!pubKeyHex) return null
-      channelId = `${lobby.channelId}:${pubKeyHex}`
-      peer = lobby.peers.get(pubKeyHex) ?? { key: pubKeyHex }
-      conn = lobby.conns.get(pubKeyHex)
-    } else {
-      const entry = directEntry({ pinId, contactId })
-      if (!entry?.peer) return null
-      ;({ channelId, peer, conn } = entry)
+      const entry = lobbyConnections.get(pinId)
+      if (!entry || !pubKeyHex || pubKeyHex !== expectedKey) return null
+      const peer = entry.peers.get(pubKeyHex) ?? { key: pubKeyHex }
+      trustStore.set(`${entry.channelId}:${pubKeyHex}`, pubKeyHex, consent)
+      Object.assign(peer, { consent, keyChanged: false })
+      if (consent === CONSENT.denied) entry.conns.get(pubKeyHex)?.destroy?.()
+      return peer
     }
-    if (!expectedKey || !peer.key.startsWith(expectedKey)) return null
-    trustStore.set(channelId, peer.key, consent)
-    Object.assign(peer, { consent, keyChanged: false })
-    if (consent === CONSENT.denied) {
-      conn?.destroy?.()
-    } else if (!lobby && conn) {
-      // Allowed on a direct channel: tell the UI and send what waited for this decision.
-      sendEvent('peer.status', { ...(contactId ? { contactId } : { pinId }), status: 'connected', peer })
-      const pin = !contactId && pinsStore.findById(pinId)
-      if (pin) flushMessageQueue(pin, conn)
+
+    const target = contactId ? { contactId } : { pinId }
+    const channelId = directChannelId(target)
+    if (!channelId) return null
+    const entry = directEntry(target)
+    if (trustStore.decide(channelId, expectedKey, consent)) {
+      if (consent === CONSENT.allowed) void reopen(target)
+      else sendStatus(target, channelId, entry?.conn ? 'connected' : 'disconnected', entry?.conn ? entry.peer : null)
+      return { key: expectedKey, consent, keyChanged: false }
     }
-    return peer
+    if (entry?.peer?.key !== expectedKey || !trustStore.setPinned(channelId, expectedKey, consent)) return null
+    Object.assign(entry.peer, { consent, keyChanged: false })
+    if (consent === CONSENT.denied) entry.conn?.destroy?.()
+    else if (entry.conn) sendStatus(target, channelId, 'connected', entry.peer)
+    return entry.peer
+  }
+
+  // Start a channel over for the device that was just allowed, so it gets in at once: the old
+  // connection, and what the old device gave us to wake it, are gone.
+  async function reopen({ pinId, contactId }) {
+    try {
+      if (contactId) {
+        pushCaps.apply(contactSeenKey(contactId), { cap: null })
+        await closeContactConnection(contactId)
+        const contact = contactsStore.findById(contactId)
+        if (contact && !contactConnections.has(contactId)) await openContactConnection(contact)
+      } else {
+        const pin = pinsStore.findById(pinId)
+        pushCaps.apply(pinSeenKey(pin), { cap: null })
+        await destroyPinConnections(pinId)
+        if (pinsStore.isCurrentActive(pin)) await openConnection(pin)
+      }
+    } catch {}
+  }
+
+  // The trust channel of one of my active direct PINs or of a contact, connected or not.
+  function directChannelId({ pinId, contactId }) {
+    if (contactId) {
+      const contact = contactsStore.findById(contactId)
+      return contact ? channelSecret(contact.theirNumber, contact.theirPin).toString('hex') : null
+    }
+    const pin = pinsStore.findById(pinId)
+    const number = identityStore.load()?.number
+    return pin && number && pin.type !== 'lobby' && pinsStore.isActive(pin) ? channelSecret(number, pin.value).toString('hex') : null
+  }
+
+  // The device that was turned away on a direct PIN or contact and waits for a decision:
+  // { key, at, knownConnected } or null.
+  function waitingDevice(target) {
+    const channelId = directChannelId(target)
+    const other = channelId && trustStore.waiting(channelId)
+    return other ? { ...other, knownConnected: !!directEntry(target)?.conn } : null
   }
 
   function directEntry({ pinId, contactId }) {
@@ -822,6 +1095,6 @@ export function createApiHandler(ws) {
   }
 
   // In-process callers (the MCP server) drive the same engine without a WebSocket.
-  return { dispatch, shutdown, listen, listenAll, announced, isConnected, connectedPeer, setConsent }
+  return { dispatch, shutdown, listen, listenAll, announced, isConnected, connectedPeer, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
 }
 

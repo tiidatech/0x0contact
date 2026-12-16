@@ -1,6 +1,7 @@
 import chalk from 'chalk'
 import { generatePin } from '../core/pin.js'
 import { parseExpiry } from '../core/expiry.js'
+import { formatAddress } from '../core/uri.js'
 import * as pinsStore from '../storage/pins.js'
 import * as identityStore from '../storage/identity.js'
 import * as queueStore from '../storage/queue.js'
@@ -21,20 +22,21 @@ export function createPin({ label = '', expires, once, lobby = false } = {}) {
 }
 
 export async function cmdPinNew(opts = {}) {
-  requireInit()
+  const identity = requireInit()
 
   const pin = createPin(opts)
 
   console.log(chalk.gray('// new pin created'))
   console.log()
   console.log(chalk.gray('pin     ') + chalk.hex('#aaaaaa')(pin.value))
+  console.log(chalk.gray('address ') + chalk.white(formatAddress(identity.number, pin.value)))
   if (pin.label) console.log(chalk.gray('label   ') + chalk.white(pin.label))
   if (pin.expiry !== 'none') console.log(chalk.gray('expiry  ') + chalk.gray(pin.expiry))
   if (pin.expiresAt) console.log(chalk.gray('expires ') + chalk.gray(new Date(pin.expiresAt).toLocaleString('ja-JP')))
 }
 
 export async function cmdPinList() {
-  requireInit()
+  const identity = requireInit()
 
   const pins = pinsStore.getActive()
   if (pins.length === 0) {
@@ -48,11 +50,12 @@ export async function cmdPinList() {
     const label = pin.label ? chalk.white(pin.label) : chalk.gray('(no label)')
     const expiry = pin.expiry !== 'none' ? chalk.gray(` [${pin.expiry}]`) : ''
     console.log(`  ${chalk.hex('#aaaaaa')(pin.value.padEnd(6))}  ${label}${expiry}`)
+    console.log(chalk.gray(`  ${formatAddress(identity.number, pin.value)}`))
   }
 }
 
 export async function cmdPinRotate(pinValue) {
-  requireInit()
+  const identity = requireInit()
 
   const pin = pinsStore.findByValue(pinValue)
   if (!pin) {
@@ -68,7 +71,8 @@ export async function cmdPinRotate(pinValue) {
   console.log(chalk.gray('old  ') + chalk.gray(pinValue))
   console.log(chalk.gray('new  ') + chalk.hex('#aaaaaa')(newValue))
   console.log()
-  console.log(chalk.gray('// share the new pin with your contact to continue'))
+  console.log(chalk.gray('// share the new address with your contact to continue'))
+  console.log(chalk.white(formatAddress(identity.number, newValue)))
 }
 
 export async function cmdPinRevoke(pinValue) {
@@ -86,7 +90,7 @@ export async function cmdPinRevoke(pinValue) {
 }
 
 export async function cmdPinInfo(pinValue) {
-  requireInit()
+  const identity = requireInit()
 
   const pin = pinsStore.findByValue(pinValue)
   if (!pin) {
@@ -97,6 +101,7 @@ export async function cmdPinInfo(pinValue) {
   console.log(chalk.gray('// pin_info'))
   console.log()
   console.log(chalk.gray('value    ') + chalk.hex('#aaaaaa')(pin.value))
+  console.log(chalk.gray('address  ') + chalk.white(formatAddress(identity.number, pin.value)))
   console.log(chalk.gray('label    ') + chalk.white(pin.label || '(none)'))
   console.log(chalk.gray('expiry   ') + chalk.gray(pin.expiry))
   if (pin.expiresAt) {

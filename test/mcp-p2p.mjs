@@ -1,7 +1,7 @@
 /**
  * Manual smoke test over the live Hyperswarm DHT (not part of `npm test`):
  * two `c0x0 mcp` servers with separate identities exchange a request and a reply,
- * then the human "changes device" and the agent must refuse to send until allowed.
+ * then the human "changes device" and gets nothing until the agent allows that device.
  *
  *   node test/mcp-p2p.mjs
  */
@@ -28,7 +28,7 @@ try {
   const waiting = call(human, 'wait_for_message', { timeout_seconds: 120 })
   const sent = await call(agent, 'send_message', { to: pin.address, content: 'deploy to prod? (yes/no)', wait_seconds: 60 })
   console.log(`agent → human: ${sent.status} (${elapsed()})`)
-  assert.strictEqual(sent.status, 'sent')
+  assert.strictEqual(sent.status, 'delivered')
 
   const request = (await waiting).messages[0]
   assert.strictEqual(request.content, 'deploy to prod? (yes/no)')
@@ -40,7 +40,7 @@ try {
 
   const answer = call(agent, 'wait_for_message', { from: pin.address, timeout_seconds: 120 })
   const reply = await call(human, 'send_message', { ...request.reply_with, content: 'yes', wait_seconds: 30 })
-  assert.strictEqual(reply.status, 'sent')
+  assert.strictEqual(reply.status, 'delivered')
 
   const got = (await answer).messages[0]
   assert.strictEqual(got.content, 'yes')
@@ -63,22 +63,22 @@ try {
   // Wait until the human's PIN is announced again under the new key.
   await call(human, 'create_pin', { label: 'announce probe' })
 
-  // "queued" only means the human was not found yet; queued messages never go to an unpinned key.
-  let refused
-  for (let attempt = 0; attempt < 3; attempt++) {
-    refused = await agent.call('send_message', { to: pin.address, content: 'deploy now', wait_seconds: 60 })
-    if (refused.status !== 'queued') break
-    console.log(`human not found yet, retrying (${elapsed()})`)
+  // The message waits for the known device; the new one is only reported.
+  const held = await call(agent, 'send_message', { to: pin.address, content: 'deploy now', wait_seconds: 10 })
+  assert.strictEqual(held.status, 'queued')
+  let newKey = held.waiting_devices?.[0].key
+  for (let attempt = 0; !newKey && attempt < 3; attempt++) {
+    console.log(`human not found yet, waiting (${elapsed()})`)
+    newKey = (await call(agent, 'wait_for_message', { from: pin.address, timeout_seconds: 60 })).waiting_devices?.[0].key
   }
-  assert.match(refused.error ?? JSON.stringify(refused), /not trusted/)
-  console.log(`after key change, agent refused to send (${elapsed()})`)
+  assert.ok(newKey, 'the new device is reported')
+  console.log(`after key change, the new device got nothing (${elapsed()})`)
 
-  const newKey = refused.error.match(/key "([0-9a-f]{16})"/)[1]
   const allowed = await call(agent, 'set_consent', { to: pin.address, key: newKey, consent: 'allowed' })
   assert.strictEqual(allowed.consent, 'allowed')
-  const resent = await call(agent, 'send_message', { to: pin.address, content: 'deploy now', wait_seconds: 30 })
-  assert.strictEqual(resent.status, 'sent')
-  console.log(`after set_consent allowed, agent sent again (${elapsed()})`)
+  const arrived = await call(human, 'wait_for_message', { timeout_seconds: 60 })
+  assert.deepStrictEqual(arrived.messages.map(m => m.content), ['deploy now'])
+  console.log(`after set_consent allowed, the waiting message arrived (${elapsed()})`)
 
   console.log('\nMCP P2P round trip + key pinning: OK')
 } finally {

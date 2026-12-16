@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { formatAddress } from '../core/uri.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 
@@ -19,6 +20,7 @@ export async function cmdWhoami() {
     for (const p of pins) {
       const label = p.label ? chalk.white(p.label) : chalk.gray('(no label)')
       console.log(`  ${chalk.hex('#aaaaaa')(p.value)}  ${label}`)
+      console.log(chalk.gray(`  ${formatAddress(identity.number, p.value)}`))
     }
   }
 }

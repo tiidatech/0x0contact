@@ -1,9 +1,11 @@
 // メッセージフォーマット（モバイル版と共通）
 
-export function createMessage(content) {
+// `id` (optional): the sender's outbox id, so the receiver can ACK and de-duplicate (ADR 0010).
+export function createMessage(content, id = null) {
   return JSON.stringify({
     version: '1',
     type: 'message',
+    ...(id ? { id } : {}),
     content,
     timestamp: Date.now()
   })
@@ -25,6 +27,8 @@ export function createPing() {
 }
 
 // 玄関PIN → 専用PINへの移行通知（受け取り側には表示しない）
+// newUri stays in the 0x0:// form: it is wire format shared with the mobile apps and
+// rust-core, and receivers act on newPin only. Shareable links use formatAddress (uri.js).
 export function createPinMigrate(myNumber, newPin) {
   return JSON.stringify({
     version: '1',

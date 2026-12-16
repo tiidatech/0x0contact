@@ -2,11 +2,15 @@ import fs from 'fs'
 import path from 'path'
 import { dataPath } from './home.js'
 
-// Pinned peer keys and consent per channel (trust on first use).
+// Pinned peer keys and consent per channel (trust on first use; docs/adr/0012).
 // channelId is the channel topic in hex; public PIN requesters get `${topic}:${key}`.
+// A record is { key, consent, pinnedAt, rejected?: { key, at }, denied?: [key, …] }:
+// `rejected` is the latest other device that was turned away and waits for a decision,
+// `denied` are devices the user decided to keep out.
 // Several processes (web UI, MCP) can share this file, so every decision reads it
 // fresh from disk; this only runs once per connection, not per message.
 const FILE = dataPath('trust.json')
+const MAX_DENIED = 100
 
 export const CONSENT = Object.freeze({ allowed: 'allowed', unknown: 'unknown', denied: 'denied' })
 
@@ -18,13 +22,17 @@ function readDisk() {
   return records
 }
 
+// Renamed into place, so another process never reads a half-written file.
 function writeDisk(records) {
   fs.mkdirSync(path.dirname(FILE), { recursive: true, mode: 0o700 })
-  fs.writeFileSync(FILE, JSON.stringify(records, null, 2), { mode: 0o600 })
+  const temp = `${FILE}.${process.pid}.tmp`
+  fs.writeFileSync(temp, JSON.stringify(records, null, 2), { mode: 0o600 })
+  fs.renameSync(temp, FILE)
 }
 
 // Returns { consent, keyChanged } for a peer key on a channel, pinning the key
-// with `firstConsent` only when the channel has no record on disk yet.
+// with `firstConsent` only when the channel has no record on disk yet. Another key than the
+// pinned one is remembered as waiting for a decision, unless it was denied.
 export function check(channelId, key, firstConsent) {
   const records = readDisk()
   const record = records[channelId]
@@ -33,13 +41,64 @@ export function check(channelId, key, firstConsent) {
     writeDisk(records)
     return { consent: firstConsent, keyChanged: false }
   }
-  if (record.key !== key) return { consent: CONSENT.unknown, keyChanged: true }
-  return { consent: record.consent, keyChanged: false }
+  if (record.key === key) {
+    // The known device is here, so nothing has changed after all.
+    if (record.rejected && record.consent === CONSENT.allowed) {
+      delete record.rejected
+      writeDisk(records)
+    }
+    return { consent: record.consent, keyChanged: false }
+  }
+  if (record.denied?.includes(key)) return { consent: CONSENT.denied, keyChanged: true }
+  record.rejected = { key, at: Date.now() }
+  writeDisk(records)
+  return { consent: CONSENT.unknown, keyChanged: true }
 }
 
-// Pins `key` on the channel with the given consent (re-pinning after a key change).
+// The latest device turned away on a channel and not decided about yet: { key, at } or null.
+export function waiting(channelId) {
+  try { return readDisk()[channelId]?.rejected ?? null } catch { return null }
+}
+
+// Decide about the waiting device; only if `key` is exactly its key. Allowed: it replaces the
+// pinned one. Denied: it stays out for good and the pinned one is untouched.
+export function decide(channelId, key, consent) {
+  const records = readDisk()
+  const record = records[channelId]
+  if (!key || record?.rejected?.key !== key) return false
+  if (consent === CONSENT.allowed) {
+    const denied = record.consent === CONSENT.denied ? withDenied(record, record.key) : record.denied
+    records[channelId] = { key, consent, pinnedAt: Date.now(), ...(denied ? { denied } : {}) }
+  } else {
+    record.denied = withDenied(record, key)
+    delete record.rejected
+  }
+  writeDisk(records)
+  return true
+}
+
+const withDenied = (record, key) => [...(record.denied ?? []), key].slice(-MAX_DENIED)
+
+// Forget a channel (its contact was removed): the next peer is pinned afresh.
+export function forget(channelId) {
+  let records
+  try { records = readDisk() } catch { return } // unreadable: nobody is trusted anyway
+  if (!(channelId in records)) return
+  delete records[channelId]
+  writeDisk(records)
+}
+
+// Changes the consent of the pinned device, only if `key` is still the pinned one: another
+// process may have let a new device in meanwhile.
+export function setPinned(channelId, key, consent) {
+  if (readDisk()[channelId]?.key !== key) return false
+  set(channelId, key, consent)
+  return true
+}
+
+// Sets the consent of a public PIN requester's channel (or pins `key` there).
 export function set(channelId, key, consent) {
   const records = readDisk()
-  records[channelId] = { key, consent, pinnedAt: Date.now() }
+  records[channelId] = { ...records[channelId], key, consent, pinnedAt: Date.now() }
   writeDisk(records)
 }

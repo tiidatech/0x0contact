@@ -4,13 +4,14 @@ import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage, parseMessage } from '../core/message.js'
+import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import { generatePin } from '../core/pin.js'
 import { scheduleAt } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
-import * as messagesStore from '../storage/messages.js'
 import * as contactsStore from '../storage/contacts.js'
 import * as queueStore from '../storage/queue.js'
+import { openChatHistory } from './chat-history.js'
 
 export async function cmdChat(theirNumber, pin) {
   const identity = identityStore.load()
@@ -19,7 +20,8 @@ export async function cmdChat(theirNumber, pin) {
     process.exit(1)
   }
 
-  const localPin = pinsStore.findByValue(pin)
+  const history = openChatHistory(identity, theirNumber, pin)
+  const { localPin } = history
   const topic = channelSecret(theirNumber, pin)
   const swarm = createSwarm(topic)
   let activeConn = null
@@ -46,13 +48,26 @@ export async function cmdChat(theirNumber, pin) {
     color: 'white'
   }).start()
 
+  const admit = createPeerGate({
+    topic,
+    onRefused: async () => {
+      if (channelStopped || activeConn) return
+      spinner.stop()
+      console.log(chalk.gray(`// not connected: ${PEER_REFUSED}`))
+      console.log(chalk.gray('// check with them, then allow it in: 0x0 web'))
+      await stopChannel()
+      process.exit(1)
+    }
+  })
+
   swarm.join(topic, { server: true, client: true })
 
-  swarm.on('connection', (conn) => {
+  swarm.on('connection', (conn, peerInfo) => {
     if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {
       conn.destroy?.()
       return
     }
+    if (!admit(conn, peerInfo)) return
     if (activeConn) return // 既に接続済みなら無視
     activeConn = conn
 
@@ -70,7 +85,6 @@ export async function cmdChat(theirNumber, pin) {
     spinner.stop()
     printHeader(pin)
 
-    conn.on('error', () => {})
     conn.on('data', async (data) => {
       if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {
         await stopChannel({ revoke: true })
@@ -93,16 +107,14 @@ export async function cmdChat(theirNumber, pin) {
         chalk.hex('#aaaaaa')(content)
       )
 
-      if (localPin) {
-        messagesStore.append(localPin.value, {
-          from: theirNumber,
-          content: msg.type === 'message' ? msg.content : undefined,
-          type: msg.type,
-          filename: msg.filename,
-          mimeType: msg.mimeType,
-          isMine: false
-        })
-      }
+      history.append({
+        from: theirNumber,
+        content: msg.type === 'message' ? msg.content : undefined,
+        type: msg.type,
+        filename: msg.filename,
+        mimeType: msg.mimeType,
+        isMine: false
+      })
 
       if (localPin?.expiry === 'once') {
         await stopChannel({ revoke: true })
@@ -167,11 +179,7 @@ export async function cmdChat(theirNumber, pin) {
       process.stdout.write('\x1b[1A\x1b[K')
       console.log(chalk.gray(`[${time}]`) + chalk.gray(' you: ') + chalk.white(input))
 
-      if (localPin) {
-        messagesStore.append(localPin.value, {
-          from: identity.number, content: input, isMine: true
-        })
-      }
+      history.append({ from: identity.number, content: input, isMine: true })
 
       r.prompt()
     })
@@ -215,8 +223,8 @@ export async function cmdChat(theirNumber, pin) {
         break
 
       case 'history':
-        if (localPin) {
-          const msgs = messagesStore.list(localPin.value)
+        if (history.kept) {
+          const msgs = history.list()
           if (msgs.length === 0) {
             console.log(chalk.gray('(no history)'))
           } else {

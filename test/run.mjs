@@ -144,7 +144,62 @@ test('createPinMigrate() — JSON 文字列', () => {
   const msg = JSON.parse(raw)
   assert.strictEqual(msg.type, 'pin_migrate')
   assert.strictEqual(msg.newPin, 'newpin1')
+  // Wire format shared with the mobile apps and rust-core: stays in the 0x0:// form.
   assert.strictEqual(msg.newUri, '0x0://0x0-123-4567-8901/newpin1')
+})
+
+section('Unit: core/uri.js (address link + legacy form)')
+const uri = await import('../src/core/uri.js')
+const NUM = '0x0-293-4471-0038'
+
+test('formatAddress() — https://0x0.contact/a#<number>/<pin>', () => {
+  assert.strictEqual(uri.formatAddress(NUM, 'c0ffee'), 'https://0x0.contact/a#0x0-293-4471-0038/c0ffee')
+  assert.strictEqual(uri.buildLegacyUri(NUM, 'c0ffee'), '0x0://0x0-293-4471-0038/c0ffee')
+})
+
+test('parseAddress() — link form variants', () => {
+  const want = { number: NUM, pin: 'c0ffee' }
+  for (const text of [
+    'https://0x0.contact/a#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact/a/#0x0-293-4471-0038/c0ffee',
+    'http://0x0.contact/a#0x0-293-4471-0038/c0ffee',
+    'https://www.0x0.contact/a#0x0-293-4471-0038/c0ffee',
+    'HTTPS://0X0.CONTACT/a#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact/a#0x0-293-4471-0038%2Fc0ffee',
+    'https://0x0.contact/a#%30x0-293-4471-0038/c0ffee',
+    '  https://0x0.contact/a#0x0-293-4471-0038/c0ffee\n'
+  ]) assert.deepStrictEqual(uri.parseAddress(text), want, text)
+})
+
+test('parseAddress() — legacy 0x0:// form still works', () => {
+  assert.deepStrictEqual(uri.parseAddress('0x0://0x0-293-4471-0038/c0ffee'), { number: NUM, pin: 'c0ffee' })
+})
+
+test('parseAddress() — rejects other hosts, paths, bad numbers/PINs, v2 invitations', () => {
+  for (const text of [
+    'https://evil.example/a#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact.evil.example/a#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact/chat#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact/b#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact/a/x#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact:8443/a#0x0-293-4471-0038/c0ffee',
+    'https://user@0x0.contact/a#0x0-293-4471-0038/c0ffee',
+    'ftp://0x0.contact/a#0x0-293-4471-0038/c0ffee',
+    'https://0x0.contact/a',
+    'https://0x0.contact/a#0x0-293-4471-0038',
+    'https://0x0.contact/a#0x0-83-1317-6614/c0ffee',
+    'https://0x0.contact/a#0x0-293-4471-0038/EEDB4C',
+    'https://0x0.contact/a#0x0-293-4471-0038/abc',
+    'https://0x0.contact/a#0x0-293-4471-0038/c0ffee/x',
+    'https://0x0.contact/a#%E0%A4%A',
+    '0x0://0x0-293-4471-0038/xyz!',
+    '0x0://v2/bidxrj6ljpunedktn45vsl57payy2myopzaipfh7hwjwfvcm2m2a?kind=direct',
+    '0x0-293-4471-0038', '', null, undefined, 42
+  ]) assert.strictEqual(uri.parseAddress(text), null, String(text))
+})
+
+test('parseAddress(formatAddress()) — round trip', () => {
+  assert.deepStrictEqual(uri.parseAddress(uri.formatAddress(NUM, 'a3f9')), { number: NUM, pin: 'a3f9' })
 })
 
 test('createPing() — JSON 文字列', () => {
@@ -468,7 +523,8 @@ test('0x0 setup --json — 未初期化でも番号とPINを発行し、default 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-setup-'))
   const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home }
   const first = JSON.parse(run('setup --label alice --expires 7d --json', env))
-  assert.match(first.address, /^0x0:\/\/0x0-\d{3}-\d{4}-\d{4}\/[0-9a-f]{6}$/)
+  assert.match(first.address, /^https:\/\/0x0\.contact\/a#0x0-\d{3}-\d{4}-\d{4}\/[0-9a-f]{6}$/)
+  assert.strictEqual(first.legacy_address, `0x0://${first.number}/${first.pin}`)
   assert.strictEqual(first.created_number, true)
   assert.strictEqual(first.label, 'alice')
   assert.ok(first.expires_at)
@@ -550,6 +606,24 @@ test('0x0 contact add — コンタクト追加', () => {
 test('0x0 contact list — 追加したコンタクトが出る', () => {
   const out = run('contact list')
   assert.match(out, /testcontact|0x0-999/, `output: ${out}`)
+})
+
+test('0x0 contact add — https link と 0x0:// の両形式', () => {
+  run(`contact add 'https://0x0.contact/a#0x0-999-1234-0001/b4c5d6' --label linkcontact`)
+  run('contact add 0x0://0x0-999-1234-0002/c5d6e7 --label legacycontact')
+  const out = run('contact list')
+  assert.match(out, /0x0-999-1234-0001\/b4c5d6  \[linkcontact\]/, `output: ${out}`)
+  assert.match(out, /0x0-999-1234-0002\/c5d6e7  \[legacycontact\]/, `output: ${out}`)
+})
+
+test('0x0 pin list — 共有リンクを表示', () => {
+  const out = run('pin list')
+  assert.match(out, /https:\/\/0x0\.contact\/a#0x0-\d{3}-\d{4}-\d{4}\/[0-9a-f]{4,16}/, `output: ${out}`)
+})
+
+test('0x0 send — address と追加の引数はエラー (ネットワークに触れない)', () => {
+  assert.throws(() => run(`send 'https://0x0.contact/a#0x0-999-1234-0001/b4c5d6' b4c5d6 hello`), e => /usage: send/.test(e.stdout))
+  assert.throws(() => run('chat 0x0-999-1234-0001'), e => /usage: chat/.test(e.stdout))
 })
 
 section('CLI smoke: qr')
@@ -650,7 +724,7 @@ test('anchor — concurrent creatorのlock中はpartial fileを読まない', ()
 test('anchor — number renewal後も同じID', () => {
   const anchorPath = path.join(TMP_HOME, '.0x0', 'identity-anchor.json')
   const before = JSON.parse(fs.readFileSync(anchorPath, 'utf8'))
-  run('renew')
+  run('renew --yes')
   const after = JSON.parse(fs.readFileSync(anchorPath, 'utf8'))
   assert.strictEqual(after.canonicalId, before.canonicalId)
   assert.strictEqual(after.revision, before.revision)

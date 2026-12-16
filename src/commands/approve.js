@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
+import { resolveRequesterRef } from '../core/contact-ref.js'
 import { createMessage, createPinMigrate } from '../core/message.js'
 import { generatePin } from '../core/pin.js'
 import * as identityStore from '../storage/identity.js'
@@ -17,26 +18,25 @@ export async function cmdApprove(shortKey, message) {
     process.exit(1)
   }
 
-  // shortKey にマッチするスレッドを持つ lobby PIN を探す
-  const lobbyPins = pinsStore.getActive().filter(p => p.type === 'lobby')
-  let targetPin = null
+  // The one requester this key stands for, over all public PINs.
+  const threads = pinsStore.getActive().filter(p => p.type === 'lobby')
+    .flatMap(pin => messagesStore.listLobbyThreads(pin.value).map(t => ({ ...t, pin })))
+  const found = resolveRequesterRef(threads, shortKey)
 
-  for (const pin of lobbyPins) {
-    const threads = messagesStore.listLobbyThreads(pin.value)
-    if (threads.find(t => t.pubKeyHex.startsWith(shortKey))) {
-      targetPin = pin
-      break
-    }
+  if (found.status === 'ambiguous') {
+    console.log(chalk.gray(`// ${found.matches.length} requests start with ${shortKey}. type more of the key:`))
+    for (const t of found.matches) console.log(chalk.gray(`  ${t.pubKeyHex}  pin: ${t.pin.value}`))
+    process.exit(1)
   }
-
-  if (!targetPin) {
+  if (found.status !== 'one') {
     console.log(chalk.gray(`// request not found: ${shortKey}`))
     console.log(chalk.gray('// run "0x0 requests" to see pending requests'))
     process.exit(1)
   }
 
+  const targetPin = found.thread.pin
   const spinner = ora({
-    text: chalk.gray(`waiting for peer ${shortKey}…`),
+    text: chalk.gray(`waiting for peer ${found.thread.pubKeyHex}…`),
     color: 'white'
   }).start()
 
@@ -49,7 +49,8 @@ export async function cmdApprove(shortKey, message) {
   swarm.on('connection', async (conn) => {
     conn.on('error', () => {})
     const pubKeyHex = conn.remotePublicKey?.toString('hex') ?? null
-    if (!pubKeyHex || !pubKeyHex.startsWith(shortKey)) return
+    if (approved || !pubKeyHex || !found.matches(pubKeyHex)) return
+    approved = true
 
     spinner.stop()
 
@@ -70,7 +71,6 @@ export async function cmdApprove(shortKey, message) {
     console.log(chalk.gray(`// new direct pin created: ${newPinValue}`))
     console.log(chalk.gray(`// message sent: ${message}`))
 
-    approved = true
     await swarm.destroy()
     process.exit(0)
   })

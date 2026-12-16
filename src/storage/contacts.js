@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { dataPath } from './home.js'
+import { ensureHistoryMigrated } from './history-migration.js'
 
 const FILE = dataPath('contacts.json')
 
@@ -15,6 +16,7 @@ function saveAll(contacts) {
 }
 
 export function create({ theirNumber, theirPin, label = '', peerPublicKey = null }) {
+  ensureHistoryMigrated()
   const contacts = loadAll()
   const existing = contacts.find(c => c.theirNumber === theirNumber && c.theirPin === theirPin)
   if (existing) {
@@ -37,12 +39,9 @@ export function create({ theirNumber, theirPin, label = '', peerPublicKey = null
   return contact
 }
 
-function matchId(contact, id) {
-  return contact.id === id || contact.id.startsWith(id)
-}
-
+// Ids are matched exactly everywhere; short ids exist only in the CLI command layer.
 export function findById(id) {
-  return loadAll().find(c => matchId(c, id)) || null
+  return loadAll().find(c => c.id === id) || null
 }
 
 export function findByPublicKey(hexStr) {
@@ -51,7 +50,7 @@ export function findByPublicKey(hexStr) {
 
 function update(id, changes) {
   const contacts = loadAll()
-  const idx = contacts.findIndex(c => matchId(c, id))
+  const idx = contacts.findIndex(c => c.id === id)
   if (idx === -1) return null
   Object.assign(contacts[idx], changes)
   saveAll(contacts)
@@ -67,10 +66,12 @@ export function updatePublicKey(id, hexStr) {
 }
 
 export function updatePin(id, theirPin) {
+  ensureHistoryMigrated() // old history is found by the old PIN
   return update(id, { theirPin })
 }
 
 export function remove(id) {
-  const contacts = loadAll().filter(c => !matchId(c, id))
+  ensureHistoryMigrated()
+  const contacts = loadAll().filter(c => c.id !== id)
   saveAll(contacts)
 }

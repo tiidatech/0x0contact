@@ -36,11 +36,31 @@ test('consent set in one process is seen by the other', () => {
   assert.strictEqual(webUi.check('chan', KEY_A, 'allowed').consent, 'denied')
 })
 
+test('a waiting device: latest only, decided by its exact key, seen by every process', () => {
+  const KEY_C = 'cc'.repeat(32)
+  webUi.check('w', KEY_A, 'allowed')
+  assert.strictEqual(mcp.waiting('w'), null)
+  webUi.check('w', KEY_B, 'allowed')
+  webUi.check('w', KEY_C, 'allowed')
+  assert.strictEqual(mcp.waiting('w').key, KEY_C)
+  assert.strictEqual(mcp.decide('w', KEY_B, 'allowed'), false)
+  assert.strictEqual(mcp.decide('w', KEY_C.slice(0, 16), 'allowed'), false)
+  assert.strictEqual(mcp.decide('w', KEY_C, 'denied'), true)
+  assert.strictEqual(webUi.check('w', KEY_C, 'allowed').consent, 'denied')
+  assert.strictEqual(webUi.check('w', KEY_A, 'allowed').consent, 'allowed')
+  webUi.check('w', KEY_B, 'allowed')
+  assert.strictEqual(webUi.decide('w', KEY_B, 'allowed'), true)
+  assert.deepStrictEqual(mcp.check('w', KEY_B, 'allowed'), { consent: 'allowed', keyChanged: false })
+  assert.strictEqual(mcp.setPinned('w', KEY_A, 'denied'), false, 'a decision about the old device cannot undo the new one')
+  assert.strictEqual(mcp.check('w', KEY_A, 'allowed').keyChanged, true)
+  assert.strictEqual(mcp.check('w', KEY_C, 'allowed').consent, 'denied', 'still kept out after a re-pin')
+})
+
 test('records from both processes survive each other\'s writes', () => {
   webUi.check('one', KEY_A, 'allowed')
   mcp.check('two', KEY_B, 'unknown')
   const onDisk = JSON.parse(fs.readFileSync(path.join(home, '.0x0', 'trust.json'), 'utf8'))
-  assert.deepStrictEqual(Object.keys(onDisk).sort(), ['chan', 'one', 'two'])
+  assert.deepStrictEqual(Object.keys(onDisk).sort(), ['chan', 'one', 'two', 'w'])
 })
 
 test('a corrupt file is refused instead of reset', () => {

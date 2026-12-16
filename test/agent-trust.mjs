@@ -98,7 +98,7 @@ await test('truncateBytes keeps whole characters', () => {
     const me = await agent.call('whoami')
     assert.ok(!me.pins.some(p => p.pin === lobby.pin))
     assert.match((await agent.call('send_message', { pin: lobby.pin, peer: 'ab'.repeat(32), content: 'hi' })).error, /Public PINs are off/)
-    assert.match((await agent.call('set_consent', { pin: lobby.pin, peer: 'ab'.repeat(32), key: 'ab'.repeat(8), consent: 'allowed' })).error, /Public PINs are off/)
+    assert.match((await agent.call('set_consent', { pin: lobby.pin, peer: 'ab'.repeat(32), key: 'ab'.repeat(32), consent: 'allowed' })).error, /Public PINs are off/)
   })
 
   const dataDir = path.join(agent.home, '.0x0')

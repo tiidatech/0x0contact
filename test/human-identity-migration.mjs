@@ -260,7 +260,7 @@ try {
 
   const cliSidecarPath = path.join(cliDirectory, 'human-identity.json')
   const cliSidecarBeforeRenew = fs.readFileSync(cliSidecarPath)
-  runCli(['renew'], cliHome)
+  runCli(['renew', '--yes'], cliHome)
   assert.deepEqual(fs.readFileSync(cliSidecarPath), cliSidecarBeforeRenew)
 
   const missingIdentityHome = path.join(tmpRoot, 'missing')

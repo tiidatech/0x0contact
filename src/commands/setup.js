@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { createRequire } from 'node:module'
-import { buildUri, buildWebChatUrl } from '../core/uri.js'
+import { formatAddress, buildLegacyUri, buildWebChatUrl } from '../core/uri.js'
 import * as identityStore from '../storage/identity.js'
 import { DATA_DIR } from '../storage/home.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
@@ -36,7 +36,7 @@ function mcpCommands() {
 export async function cmdSetup({ label = '', expires, once, json = false } = {}) {
   const { identity, created } = identityStore.loadOrCreate()
   const pin = createPin({ label, expires, once })
-  const address = buildUri(identity.number, pin.value)
+  const address = formatAddress(identity.number, pin.value)
   const webChat = webChatEnabled() ? buildWebChatUrl(identity.number, pin.value) : null
   const mcp = mcpCommands()
   const nodeOk = nodeIsRecommended()
@@ -44,6 +44,7 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   if (json) {
     console.log(JSON.stringify({
       address,
+      legacy_address: buildLegacyUri(identity.number, pin.value),
       ...(webChat ? { web_chat: webChat } : {}),
       number: identity.number,
       pin: pin.value,

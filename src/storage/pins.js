@@ -3,6 +3,7 @@ import path from 'path'
 import { randomUUID } from 'crypto'
 import { hashPin } from '../core/pin.js'
 import { dataPath } from './home.js'
+import { ensureHistoryMigrated } from './history-migration.js'
 
 const FILE = dataPath('pins.json')
 
@@ -20,6 +21,7 @@ export function saveAll(pins) {
 }
 
 export function create({ value, label = '', expiry = 'none', expiresAt = null, type = 'direct' }) {
+  ensureHistoryMigrated() // needs the PINs as they were when the old history was written
   const pins = loadAll()
   const pin = {
     id: randomUUID(),
@@ -55,6 +57,7 @@ export function update(id, changes) {
 }
 
 export function rotate(id, newValue) {
+  ensureHistoryMigrated()
   return update(id, { value: newValue, valueHash: hashPin(newValue) })
 }
 

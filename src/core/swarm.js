@@ -8,7 +8,19 @@ import { startWebHost } from './webrtc-host.js'
 // every channel (so PINs cannot be linked to each other).
 export function createSwarm(topic) {
   const seed = crypto.createHmac('sha256', peerSecret.load()).update(topic).digest()
-  return new Hyperswarm({ seed })
+  return new Hyperswarm({ seed, ...testBootstrap() })
+}
+
+// Tests only: ZX0_TEST_BOOTSTRAP=host:port[,host:port] points the DHT at a local testnet
+// (hyperdht/testnet.js) instead of the public bootstrap nodes.
+function testBootstrap() {
+  const value = process.env.ZX0_TEST_BOOTSTRAP
+  if (!value) return {}
+  const bootstrap = value.split(',').map(entry => {
+    const [host, port] = entry.trim().split(':')
+    return { host, port: Number(port) }
+  }).filter(node => node.host && Number.isInteger(node.port))
+  return bootstrap.length ? { bootstrap } : {}
 }
 
 // A channel this device receives on: the swarm plus the web chat host, so

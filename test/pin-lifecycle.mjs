@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { DURATION_RE, parseExpiry } from '../src/core/expiry.js'
 import * as uri from '../src/core/uri.js'
-import { CONSENT } from '../src/storage/trust.js'
+import * as legacyAck from '../src/core/legacy-ack.js'
+import * as pushCap from '../src/core/push-cap.js'
+
+// The real trust store and the shared admission rule, in a temporary home.
+const trustHome = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-lifecycle-'))
+process.env.ZX0_HOME = trustHome
+const trustStore = await import('../src/storage/trust.js')
+const peerGate = await import('../src/core/peer-gate.js')
 
 const API_PATH = fileURLToPath(new URL('../src/web/api.js', import.meta.url))
 const API_SOURCE = fs.readFileSync(API_PATH, 'utf8')
@@ -94,7 +102,7 @@ class FakeEmitter {
 }
 
 class FakeConnection extends FakeEmitter {
-  constructor(pubKeyHex = '0011223344556677') {
+  constructor(pubKeyHex = '0011223344556677'.repeat(4)) {
     super()
     this.remotePublicKey = Buffer.from(pubKeyHex, 'hex')
     this.writes = []
@@ -175,8 +183,8 @@ function parseMessage(raw) {
   }
 }
 
-function createMessage(content) {
-  return JSON.stringify({ version: '1', type: 'message', content, timestamp: Date.now() })
+function createMessage(content, id = null) {
+  return JSON.stringify({ version: '1', type: 'message', ...(id ? { id } : {}), content, timestamp: Date.now() })
 }
 
 function createFileMessage(filename, mimeType, data) {
@@ -270,6 +278,11 @@ const messagesStore = {
   list: (pinValue, limit = 100, pubKeyHex = null) =>
     (state.messages.get(messageKey(pinValue, pubKeyHex)) || []).slice(-limit),
   listLobbyThreads: () => [],
+  listContact: (id, limit = 100) => (state.messages.get(`contact:${id}`) || []).slice(-limit),
+  appendContact: (id, message) => {
+    state.messages.set(`contact:${id}`, [...(state.messages.get(`contact:${id}`) || []), { id: nextId('message'), timestamp: Date.now(), ...message }])
+  },
+  removeContact: id => { state.messages.delete(`contact:${id}`) },
   append: (pinValue, message) => {
     const key = messageKey(pinValue, message.pubKeyHex)
     const list = state.messages.get(key) || []
@@ -285,6 +298,7 @@ const contactsStore = {
     state.contacts.push(contact)
     return contact
   },
+  findById: id => state.contacts.find(contact => contact.id === id) || null,
   findByPublicKey: key => state.contacts.find(contact => contact.peerPublicKey === key) || null,
   updatePublicKey: (id, key) => {
     const contact = state.contacts.find(item => item.id === id)
@@ -304,19 +318,12 @@ const notificationStore = {
   disable: () => { state.push = null }
 }
 
-// In-memory trust store with the same pinning rules as src/storage/trust.js.
-const trustRecords = new Map()
-const trustStore = {
-  CONSENT,
-  check(channelId, key, firstConsent) {
-    const record = trustRecords.get(channelId)
-    if (!record) {
-      trustRecords.set(channelId, { key, consent: firstConsent })
-      return { consent: firstConsent, keyChanged: false }
-    }
-    return record.key === key ? { consent: record.consent, keyChanged: false } : { consent: CONSENT.unknown, keyChanged: true }
-  },
-  set(channelId, key, consent) { trustRecords.set(channelId, { key, consent }) }
+// In-memory seen-id store (ADR 0010) with the same interface as src/storage/seen-legacy.js.
+const seenRecords = new Map()
+const seenStore = {
+  has: (channel, id) => seenRecords.get(channel)?.includes(id) ?? false,
+  add: (channel, id) => seenRecords.set(channel, [...(seenRecords.get(channel) || []), id]),
+  dropPrefix: prefix => { for (const key of [...seenRecords.keys()]) if (key.startsWith(prefix)) seenRecords.delete(key) }
 }
 
 const stubs = {
@@ -340,7 +347,13 @@ const stubs = {
   '../storage/contacts.js': contactsStore,
   '../storage/queue.js': queueStore,
   '../storage/notification.js': notificationStore,
-  '../storage/trust.js': trustStore
+  '../storage/trust.js': trustStore,
+  '../core/peer-gate.js': peerGate,
+  '../core/legacy-ack.js': legacyAck,
+  '../storage/seen-legacy.js': seenStore,
+  '../core/push-cap.js': pushCap,
+  '../core/push-notify.js': { pushSendingEnabled: () => false, sendNotify: () => false },
+  '../storage/push-caps.js': { get: () => null, apply: () => false, dropPrefix: () => {} }
 }
 
 function requireStub(id) {
@@ -381,7 +394,8 @@ async function flush() {
 
 async function setup({ pins = [], queue = [] } = {}) {
   reset({ pins, queue })
-  trustRecords.clear()
+  fs.rmSync(path.join(trustHome, 'trust.json'), { force: true })
+  seenRecords.clear()
   const ws = new FakeWebSocket()
   ws.engine = createApiHandler(ws)
   await flush()
@@ -392,8 +406,9 @@ function events(ws, name) {
   return ws.sent.filter(event => event.event === name)
 }
 
+// Frames written to a connection, without the capability hello every connection starts with (ADR 0010).
 function written(conn) {
-  return conn.writes.map(raw => JSON.parse(raw.toString()))
+  return conn.writes.map(raw => JSON.parse(raw.toString())).filter(frame => frame.type !== 'hello')
 }
 
 let passed = 0
@@ -576,97 +591,143 @@ const msg = content => Buffer.from(JSON.stringify({ version: '1', type: 'message
 const KEY_A = 'aa'.repeat(32)
 const KEY_B = 'bb'.repeat(32)
 
-await test('direct PIN pins the first peer key and flags a different key', async () => {
+async function openPin() {
   const pin = makePin()
   const ws = await setup({ pins: [pin] })
   await ws.receive({ cmd: 'messages.list', pinId: pin.id })
-  const first = new FakeConnection(KEY_A)
-  await swarms[0].emit('connection', first)
-  await first.emit('data', msg('hi'))
-  assert.deepEqual(events(ws, 'message.received')[0].peer, { key: KEY_A, consent: 'allowed', keyChanged: false })
+  return { pin, ws }
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 5))
 
-  const impostor = new FakeConnection(KEY_B)
-  await swarms[0].emit('connection', impostor)
-  await impostor.emit('data', msg('approve it'))
-  assert.deepEqual(events(ws, 'message.received')[1].peer, { key: KEY_B, consent: 'unknown', keyChanged: true })
-  assert.deepEqual({ ...ws.engine.connectedPeer({ pinId: pin.id }) }, { key: KEY_B, consent: 'unknown', keyChanged: true })
-})
+for (const order of ['second', 'first after a restart']) {
+  await test(`another device connecting ${order} gets nothing, is not heard and is reported by key only`, async () => {
+    const { pin, ws } = await openPin()
+    const known = new FakeConnection(KEY_A)
+    await swarms[0].emit('connection', known)
+    await known.emit('data', msg('hi'))
+    assert.deepEqual({ ...events(ws, 'message.received')[0].peer }, { key: KEY_A, consent: 'allowed', keyChanged: false })
+    if (order !== 'second') await known.emit('close')
 
-await test('queued messages are only flushed to the pinned peer', async () => {
-  const pin = makePin()
-  const ws = await setup({ pins: [pin] })
-  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+    const other = new FakeConnection(KEY_B)
+    await swarms[0].emit('connection', other)
+    await other.emit('data', msg('approve it'))
+    assert.equal(other.writes.length, 0, 'not even a hello')
+    assert.equal(other.destroyed, true)
+    assert.equal(events(ws, 'message.received').length, 1)
+    assert.deepEqual(events(ws, 'peer.waiting'), [{ event: 'peer.waiting', pinId: pin.id, key: KEY_B }])
+    assert.equal(JSON.stringify(ws.sent).includes('approve it'), false)
+    const { key, knownConnected } = ws.engine.waitingDevice({ pinId: pin.id })
+    assert.deepEqual([key, knownConnected], [KEY_B, order === 'second'])
+
+    const last = events(ws, 'peer.status').at(-1)
+    if (order === 'second') {
+      // The known device keeps its place.
+      assert.equal(last.status, 'connected')
+      assert.equal(ws.engine.connectedPeer({ pinId: pin.id }).key, KEY_A)
+      await ws.receive({ cmd: 'message.send', pinId: pin.id, content: 'secret' })
+      assert.deepEqual(written(known).map(m => m.content), ['secret'])
+      await known.emit('close')
+      assert.equal(events(ws, 'peer.status').at(-1).status, 'changed')
+    } else {
+      assert.deepEqual(last, { event: 'peer.status', pinId: pin.id, status: 'changed', peer: { key: KEY_B, consent: 'unknown', keyChanged: true } })
+    }
+    const back = new FakeConnection(KEY_A)
+    await swarms[0].emit('connection', back)
+    assert.equal(ws.engine.waitingDevice({ pinId: pin.id }), null, 'the known device is back: nothing to decide')
+    assert.equal(events(ws, 'peer.status').at(-1).status, 'connected')
+  })
+}
+
+await test('queued messages wait for the known device', async () => {
+  const { pin, ws } = await openPin()
   const first = new FakeConnection(KEY_A)
   await swarms[0].emit('connection', first)
   await first.emit('close')
   await ws.receive({ cmd: 'message.send', pinId: pin.id, content: 'secret' })
-  assert.equal(events(ws, 'message.queued').length, 1)
-
-  const impostor = new FakeConnection(KEY_B)
-  await swarms[0].emit('connection', impostor)
-  assert.equal(written(impostor).length, 0)
-  await impostor.emit('close')
-
+  const other = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', other)
+  assert.equal(other.writes.length, 0)
   const back = new FakeConnection(KEY_A)
   await swarms[0].emit('connection', back)
   assert.deepEqual(written(back).map(m => m.content), ['secret'])
 })
 
-await test('live sends to a peer whose key changed are refused', async () => {
-  const pin = makePin()
-  const ws = await setup({ pins: [pin] })
-  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
-  await swarms[0].emit('connection', new FakeConnection(KEY_A))
-  const impostor = new FakeConnection(KEY_B)
-  await swarms[0].emit('connection', impostor)
-  await ws.receive({ cmd: 'message.send', pinId: pin.id, content: 'secret' })
-  await ws.receive({ cmd: 'file.send', pinId: pin.id, filename: 'a.txt', mimeType: 'text/plain', dataBase64: 'aGk=' })
-  assert.equal(written(impostor).length, 0)
-  assert.equal(events(ws, 'message.sent').length, 0)
-})
-
-await test('allowing a changed key re-pins it', async () => {
-  const pin = makePin()
-  const ws = await setup({ pins: [pin] })
-  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
-  await swarms[0].emit('connection', new FakeConnection(KEY_A))
-  await swarms[0].emit('connection', new FakeConnection(KEY_B))
-  assert.deepEqual({ ...await ws.engine.setConsent({ pinId: pin.id, expectedKey: KEY_B.slice(0, 16), consent: 'allowed' }) }, { key: KEY_B, consent: 'allowed', keyChanged: false })
-  const again = new FakeConnection(KEY_B)
-  await swarms[0].emit('connection', again)
-  await again.emit('data', msg('back'))
-  assert.equal(events(ws, 'message.received').at(-1).peer.consent, 'allowed')
-})
-
-await test('peer.consent from the web UI allows a changed key and flushes the queue to it', async () => {
-  const pin = makePin()
-  const ws = await setup({ pins: [pin] })
-  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+await test('peer.consent: only the exact waiting key is let in; it replaces the old device and gets the queue', async () => {
+  const { pin, ws } = await openPin()
   const first = new FakeConnection(KEY_A)
   await swarms[0].emit('connection', first)
   await first.emit('close')
   await ws.receive({ cmd: 'message.send', pinId: pin.id, content: 'secret' })
-  const changed = new FakeConnection(KEY_B)
-  await swarms[0].emit('connection', changed)
-  assert.equal(written(changed).length, 0)
+  await swarms[0].emit('connection', new FakeConnection(KEY_B))
 
-  await ws.receive({ cmd: 'peer.consent', pinId: pin.id, expectedKey: KEY_A.slice(0, 16), consent: 'allowed' })
-  assert.equal(written(changed).length, 0, 'a key the user was not shown changes nothing')
+  for (const expectedKey of ['cc'.repeat(32), KEY_B.slice(0, 16), '', undefined]) {
+    assert.equal(ws.engine.setConsent({ pinId: pin.id, expectedKey, consent: 'allowed' }), null)
+  }
+  await settle()
+  assert.equal(swarms.length, 1, 'nothing changed')
+  assert.equal(ws.engine.waitingDevice({ pinId: pin.id }).key, KEY_B)
 
-  await ws.receive({ cmd: 'peer.consent', pinId: pin.id, expectedKey: KEY_B.slice(0, 16), consent: 'allowed' })
-  assert.deepEqual(written(changed).map(m => m.content), ['secret'])
-  assert.equal(events(ws, 'peer.status').at(-1).peer.consent, 'allowed')
+  await ws.receive({ cmd: 'peer.consent', pinId: pin.id, expectedKey: KEY_B, consent: 'allowed' })
+  await settle()
+  assert.equal(swarms[0].destroyed, true)
+  assert.equal(swarms.length, 2, 'the channel starts over for the new device')
+  assert.equal(ws.engine.waitingDevice({ pinId: pin.id }), null)
+  const now = new FakeConnection(KEY_B)
+  await swarms[1].emit('connection', now)
+  assert.deepEqual(written(now).map(m => m.content), ['secret'])
+  const old = new FakeConnection(KEY_A)
+  await swarms[1].emit('connection', old)
+  assert.equal(old.writes.length, 0)
+})
+
+await test('denying a waiting device keeps it out for good and leaves the known one alone', async () => {
+  const { pin, ws } = await openPin()
+  const first = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', first)
+  await first.emit('close')
+  await swarms[0].emit('connection', new FakeConnection(KEY_B))
+  assert.equal(ws.engine.setConsent({ pinId: pin.id, expectedKey: KEY_B, consent: 'denied' }).consent, 'denied')
+  assert.equal(events(ws, 'peer.status').at(-1).status, 'disconnected')
+  const again = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', again)
+  assert.equal(again.destroyed, true)
+  assert.equal(ws.engine.waitingDevice({ pinId: pin.id }), null, 'and is not reported again')
+  assert.equal(events(ws, 'peer.waiting').length, 1)
+  const back = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', back)
+  assert.equal(back.destroyed, false)
 })
 
 await test('consent changes only apply to the key the caller named', async () => {
-  const pin = makePin()
-  const ws = await setup({ pins: [pin] })
-  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const { pin, ws } = await openPin()
   await swarms[0].emit('connection', new FakeConnection(KEY_A))
   // The caller decided about KEY_B, but KEY_A is the one connected now.
-  assert.equal(ws.engine.setConsent({ pinId: pin.id, expectedKey: KEY_B.slice(0, 16), consent: 'denied' }), null)
+  assert.equal(ws.engine.setConsent({ pinId: pin.id, expectedKey: KEY_B, consent: 'denied' }), null)
+  assert.equal(ws.engine.setConsent({ pinId: pin.id, expectedKey: KEY_A.slice(0, 16), consent: 'denied' }), null)
   assert.equal(ws.engine.setConsent({ pinId: pin.id, consent: 'denied' }), null)
   assert.equal(ws.engine.connectedPeer({ pinId: pin.id }).consent, 'allowed')
+})
+
+await test('a contact: same rules, and the status survives looking again', async () => {
+  const ws = await setup()
+  const contact = await ws.engine.dispatch({ cmd: 'chat.start', theirNumber: '0x0-111-2222-3333', theirPin: 'abcdef' })
+  const known = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', known)
+  const other = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', other)
+  await other.emit('data', msg('hello'))
+  assert.equal(other.writes.length, 0)
+  assert.equal(events(ws, 'contact.message.received').length, 0)
+  assert.equal(ws.engine.isConnected({ contactId: contact.id }), true)
+  await known.emit('close')
+  assert.equal(events(ws, 'peer.status').at(-1).status, 'changed')
+  assert.ok(ws.engine.setConsent({ contactId: contact.id, expectedKey: KEY_B, consent: 'allowed' }))
+  await settle()
+  const now = new FakeConnection(KEY_B)
+  await swarms[1].emit('connection', now)
+  await now.emit('data', msg('it is me'))
+  assert.equal(events(ws, 'contact.message.received').at(-1).data.content, 'it is me')
+  await ws.close()
 })
 
 await test('denying a peer disconnects it and refuses it later', async () => {
@@ -707,5 +768,113 @@ await test('a denied public PIN requester is dropped', async () => {
   assert.equal(requester.destroyed, true)
 })
 
+console.log('\n── Delivery receipts (ADR 0010)')
+
+const helloFrame = Buffer.from(JSON.stringify({ version: '1', type: 'hello', v: 1, features: ['ack'] }))
+const ackFrame = id => Buffer.from(JSON.stringify({ version: '1', type: 'ack', id }))
+const idMsg = (content, id) => Buffer.from(JSON.stringify({ version: '1', type: 'message', id, content }))
+
+await test('every connection starts with a capability hello', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  assert.deepEqual(JSON.parse(conn.writes[0].toString()), { version: '1', type: 'hello', v: 1, features: ['ack'] })
+})
+
+await test('a PIN message stays queued until the peer ACKs its id', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  await conn.emit('data', helloFrame)
+  const result = await ws.engine.dispatch({ cmd: 'message.send', pinId: pin.id, content: 'ship it', localId: 'local-0001' })
+  assert.deepEqual({ ...result }, { status: 'sent', localId: 'local-0001' })
+  assert.deepEqual(written(conn).map(f => [f.type, f.id, f.content]), [['message', 'local-0001', 'ship it']])
+  assert.equal(events(ws, 'message.delivered').length, 0)
+  assert.equal(state.queue.length, 1, 'kept in the outbox until ACKed')
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const listed = events(ws, 'messages.list').at(-1).data
+  assert.deepEqual(listed.map(m => [m.content, m.status]), [['ship it', 'queued']], 'listed once, as queued')
+
+  await conn.emit('data', ackFrame('local-0001'))
+  assert.deepEqual(events(ws, 'message.delivered').map(e => [e.localId, e.acked]), [['local-0001', true]])
+  assert.equal(state.queue.length, 0)
+  assert.equal(ws.engine.deliveryStatus('local-0001'), 'delivered')
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const after = events(ws, 'messages.list').at(-1).data
+  assert.deepEqual(after.map(m => [m.content, m.isMine, m.localId, m.status]), [['ship it', true, 'local-0001', undefined]])
+})
+
+await test('an unACKed PIN message is resent with the same id after a reconnect', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const first = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', first)
+  await first.emit('data', helloFrame)
+  await ws.receive({ cmd: 'message.send', pinId: pin.id, content: 'again?', localId: 'local-0002' })
+  await first.emit('close')
+  const second = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', second)
+  assert.deepEqual(written(second).map(f => f.id), ['local-0002'])
+  await second.emit('data', ackFrame('local-0002'))
+  assert.equal(events(ws, 'message.delivered').length, 1)
+  assert.equal(state.messages.get(`${pin.value}\u0000`).filter(m => m.isMine).length, 1)
+})
+
+await test('incoming messages with an id are ACKed and stored once', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  await conn.emit('data', idMsg('hi', 'peer-0001'))
+  const again = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', again)
+  await again.emit('data', idMsg('hi', 'peer-0001'))
+  assert.equal(events(ws, 'message.received').length, 1)
+  assert.deepEqual(written(conn), [{ version: '1', type: 'ack', id: 'peer-0001' }])
+  assert.deepEqual(written(again), [{ version: '1', type: 'ack', id: 'peer-0001' }])
+  // Older senders (no id) get no ACK and are stored as before.
+  await again.emit('data', msg('old style'))
+  assert.equal(events(ws, 'message.received').length, 2)
+  assert.equal(written(again).length, 1)
+})
+
+await test('a contact message is delivered on ACK and announced as contact.message.sent', async () => {
+  const ws = await setup()
+  const contact = await ws.engine.dispatch({ cmd: 'chat.start', theirNumber: '0x0-111-2222-3333', theirPin: 'abcdef' })
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  await conn.emit('data', helloFrame)
+  const result = await ws.engine.dispatch({ cmd: 'contact.message.send', contactId: contact.id, content: 'hello', localId: 'local-0003' })
+  assert.deepEqual({ ...result }, { status: 'sent', localId: 'local-0003' })
+  assert.equal(events(ws, 'contact.message.sent').length, 0)
+  await conn.emit('data', ackFrame('local-0003'))
+  const sent = events(ws, 'contact.message.sent')
+  assert.deepEqual(sent.map(e => [e.localId, e.acked, e.data.content]), [['local-0003', true, 'hello']])
+  assert.equal(state.queue.length, 0)
+  // An incoming contact message with an id is ACKed.
+  await conn.emit('data', idMsg('reply', 'peer-0002'))
+  assert.deepEqual(written(conn).filter(f => f.type === 'ack'), [{ version: '1', type: 'ack', id: 'peer-0002' }])
+})
+
+await test('a public PIN says hello and ACKs requesters but stores repeats once', async () => {
+  const pin = makePin({ type: 'lobby' })
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const requester = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', requester)
+  assert.equal(JSON.parse(requester.writes[0].toString()).type, 'hello')
+  await requester.emit('data', idMsg('may I?', 'peer-0003'))
+  await requester.emit('data', idMsg('may I?', 'peer-0003'))
+  assert.equal(events(ws, 'lobby.message').length, 1)
+  assert.equal(written(requester).filter(f => f.type === 'ack').length, 2)
+})
+
 console.log(`\nAPI lifecycle integration: ${passed} passed, ${failed} failed`)
-if (failed > 0) process.exit(1)
+fs.rmSync(trustHome, { recursive: true, force: true })
+process.exit(failed > 0 ? 1 : 0)

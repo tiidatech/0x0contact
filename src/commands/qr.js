@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import qrcode from 'qrcode-terminal'
-import { buildUri } from '../core/uri.js'
+import { formatAddress } from '../core/uri.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 
@@ -21,7 +21,7 @@ export function cmdQr(pin) {
     return
   }
 
-  const uri = buildUri(identity.number, pin)
+  const uri = formatAddress(identity.number, pin)
 
   console.log()
   log(`// ${uri}`)
