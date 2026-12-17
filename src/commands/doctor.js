@@ -31,7 +31,9 @@ const ADVICE = {
 function checkWeb() {
   if (!webChatEnabled()) return Promise.resolve('skipped')
   return new Promise(resolve => {
-    const ws = new WebSocket(SIGNAL_URL, { handshakeTimeout: TCP_TIMEOUT_MS, agent: relayClient.proxyAgent(new URL(SIGNAL_URL)) })
+    const agent = relayClient.proxyAgent(new URL(SIGNAL_URL))
+    const ws = new WebSocket(SIGNAL_URL, { handshakeTimeout: TCP_TIMEOUT_MS, agent })
+    ws.on('close', () => agent?.giveUp())
     const done = (result) => {
       resolve(result)
       ws.terminate()

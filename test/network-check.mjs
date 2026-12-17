@@ -136,6 +136,16 @@ await test('doctor: the web is checked through HTTPS_PROXY, with its user and pa
   assert.match(report.advice.join(' '), /doc#relay/)
 })
 
+await test('doctor: a proxy that never answers does not keep it waiting', async () => {
+  const proxy = http.createServer().on('connect', (req, socket) => socket.on('error', () => {}).resume())
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  const from = Date.now()
+  const r = await run({ ...BLOCKED, ZX0_WEB_CHAT: 'on', ZX0_SIGNAL_URL: 'wss://signal.test', HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}`, NO_PROXY: '' }, ['doctor', '--json'], { ms: 30_000 })
+  proxy.close()
+  assert.ok(r.code !== null, `ended (${Date.now() - from} ms)`)
+  assert.strictEqual(JSON.parse(r.out).web, 'no_reply')
+})
+
 await test('doctor: nothing reachable, and web not contacted when web chat is off', () => {
   assert.strictEqual(JSON.parse(blockedAll.out).result, 'no_reply')
   assert.match(blockedOff.out, /udp {2}no reply in 8 s/)
