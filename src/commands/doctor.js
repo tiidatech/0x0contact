@@ -3,30 +3,35 @@ import WebSocket from 'ws'
 import { createProbe } from '../core/swarm.js'
 import { NETWORK_TIMEOUT_MS } from '../core/network-check.js'
 import { relayUrl } from '../core/relay-setting.js'
+import relayClient from '../relay/client.cjs'
 import { SIGNAL_URL, webChatEnabled } from '../core/webrtc-host.js'
 
 const TCP_TIMEOUT_MS = 5_000
+
+const RELAY_HINT = 'or use a relay that you or someone you know well runs (ZX0_RELAY): https://0x0.contact/doc#relay'
 
 const ADVICE = {
   ok: ['this network lets 0x0 connect'],
   udp_blocked: [
     'web traffic gets out, but nothing answers over UDP. 0x0 needs outbound UDP to send and to receive',
     'allow outbound UDP (any port) for this machine or sandbox, or run `c0x0 mcp --http` on your own machine and connect the AI to it',
-    'or use a relay that you or someone you know well runs: https://0x0.contact/doc#relay',
+    RELAY_HINT,
     'web chat needs UDP on this side too, so it does not help here'
   ],
   no_reply: [
     'nothing answers over UDP. 0x0 needs outbound UDP to send and to receive',
-    'check that this machine is online, then allow outbound UDP (any port), or run 0x0 somewhere else'
+    'check that this machine is online, then allow outbound UDP (any port), or run 0x0 somewhere else',
+    RELAY_HINT
   ]
 }
 
 // Any HTTP answer, even a refusal, proves that TCP gets out. Uses the same client and address as
-// web chat does, so it adds no new destination; skipped when web chat is off.
+// web chat does, so it adds no new destination; skipped when web chat is off. Through HTTPS_PROXY if
+// one is set: in a sandbox that is the only way out, and a relay is reached the same way.
 function checkWeb() {
   if (!webChatEnabled()) return Promise.resolve('skipped')
   return new Promise(resolve => {
-    const ws = new WebSocket(SIGNAL_URL, { handshakeTimeout: TCP_TIMEOUT_MS })
+    const ws = new WebSocket(SIGNAL_URL, { handshakeTimeout: TCP_TIMEOUT_MS, agent: relayClient.proxyAgent(new URL(SIGNAL_URL)) })
     const done = (result) => {
       resolve(result)
       ws.terminate()

@@ -121,7 +121,19 @@ await test('doctor: UDP blocked but the web reachable', () => {
   const report = JSON.parse(blockedWeb.out)
   assert.deepStrictEqual([report.can_connect, report.result, report.udp, report.web], [false, 'udp_blocked', 'no_reply', 'ok'])
   assert.match(report.advice.join(' '), /outbound UDP/)
+  assert.match(report.advice.join(' '), /doc#relay/)
   assert.strictEqual(blockedWeb.code, 1)
+})
+
+await test('doctor: the web is checked through HTTPS_PROXY, with its user and password', async () => {
+  const asked = []
+  const proxy = http.createServer().on('connect', (req, socket) => { asked.push([req.url, req.headers['proxy-authorization']]); socket.end('HTTP/1.1 403 Forbidden\r\n\r\n') })
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  const report = JSON.parse((await run({ ...BLOCKED, ZX0_WEB_CHAT: 'on', ZX0_SIGNAL_URL: 'wss://signal.test', HTTPS_PROXY: `http://me:p%40ss@127.0.0.1:${proxy.address().port}`, NO_PROXY: '' }, ['doctor', '--json'])).out)
+  proxy.close()
+  assert.deepStrictEqual(asked, [['signal.test:443', `Basic ${Buffer.from('me:p@ss').toString('base64')}`]])
+  assert.strictEqual(report.result, 'no_reply')
+  assert.match(report.advice.join(' '), /doc#relay/)
 })
 
 await test('doctor: nothing reachable, and web not contacted when web chat is off', () => {

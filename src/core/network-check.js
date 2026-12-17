@@ -17,7 +17,7 @@ export const NO_UDP_LINES = RELAYED ? [
   '// details: 0x0 doctor'
 ] : [
   '// no reply over UDP. this network seems to block it, so 0x0 cannot connect from here',
-  '// details: 0x0 doctor'
+  '// details and ways around it: 0x0 doctor'
 ]
 
 // For programs: MCP results and pipe events.

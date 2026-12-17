@@ -535,10 +535,10 @@ test('the password never goes through a proxy in the clear', async () => {
   const { RelaySwarm } = require('../src/relay/client.cjs')
   const r = await relay()
   const asked = []
-  const proxy = http.createServer((req, res) => { asked.push(req.url); res.end() }).on('connect', (req, socket) => { asked.push(`CONNECT ${req.url}`); socket.end('HTTP/1.1 403 Forbidden\r\n\r\n') })
+  const proxy = http.createServer((req, res) => { asked.push(req.url); res.end() }).on('connect', (req, socket) => { asked.push(`CONNECT ${req.url} ${req.headers['proxy-authorization']}`); socket.end('HTTP/1.1 403 Forbidden\r\n\r\n') })
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
   closing.push(() => proxy.close())
-  const env = { HTTP_PROXY: `http://127.0.0.1:${proxy.address().port}`, HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}`, NO_PROXY: 'inside.test,.corp.test' }
+  const env = { HTTP_PROXY: `http://127.0.0.1:${proxy.address().port}`, HTTPS_PROXY: `http://me:pass@127.0.0.1:${proxy.address().port}`, NO_PROXY: 'inside.test,.corp.test' }
   Object.assign(process.env, env)
   try {
     const answers = async (url) => { const s = new RelaySwarm(require('hyperswarm'), { url }); await sleep(400); const { responses } = s.dht.stats.requests; await s.destroy(); return responses }
@@ -548,7 +548,7 @@ test('the password never goes through a proxy in the clear', async () => {
     await answers('wss://a.corp.test#t')
     assert.deepEqual(asked, [])
     await answers('wss://outside.test#t')
-    assert.ok(asked.every(a => a === 'CONNECT outside.test:443') && asked.length > 0, asked.join())
+    assert.ok(asked.every(a => a === `CONNECT outside.test:443 Basic ${Buffer.from('me:pass').toString('base64')}`) && asked.length > 0, asked.join())
   } finally {
     for (const name in env) delete process.env[name]
   }
