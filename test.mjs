@@ -1,60 +1,82 @@
 #!/usr/bin/env node
-// Two peers inside this one process talk to each other only through public Nostr relays. It sends
-// random test data, about 70 small events per relay, reads and writes no files, and prints no address or key.
+// Two peers inside this one process talk to each other only through public Nostr relays. First it looks
+// which relays can be reached from here at all; only the fastest of those get random test data, about
+// 60 small events each. Reads and writes no files, and prints no address or key.
 import crypto from 'node:crypto'
 import { Relay, event } from './nostr.mjs'
 import { PublicSwarm, stats } from './swarm.mjs'
 
-const RELAYS = ['nos.lol', 'relay.primal.net', 'nostr.mom', 'offchain.pub', 'relay.nostr.net']
+// Public relays that took this kind of event without payment or login on 2026-12-17.
+const RELAYS = `relay.primal.net nos.lol nostr.mom offchain.pub relay.nostr.net relay.snort.social temp.iris.to vault.iris.to
+  nostr-01.yakihonne.com relay.satlantis.io relay.wasabiwallet.io nostr.bitcoiner.social relay.mostro.network relay.lightning.pub
+  relay.routstr.com relay.layer.systems relay.angor.io nostr.data.haus purplerelay.com relay.chorus.community yabu.me`.split(/\s+/)
+const CONNECT_MS = 30_000
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const within = (promise, ms) => Promise.race([promise, sleep(ms).then(() => null)])
 const lines = []
 const say = line => { lines.push(line); console.log(line) }
 
-say('0x0 public relay test 0.0.1')
+say('0x0 public relay test 0.0.2')
 say(`node ${process.version}, ${process.platform} ${process.arch}, proxy ${process.env.HTTPS_PROXY || process.env.https_proxy ? 'set' : 'not set'}`)
 
-// 1. Each relay alone.
-const to = crypto.randomBytes(32).toString('hex')
+// 1. Which can be reached? Connects and sends nothing. Three at a time, as a proxy may limit them.
+const open = []
+const refused = new Map() // reason -> hosts
+const todo = [...RELAYS]
+await Promise.all(Array.from({ length: 3 }, async () => {
+  for (let host; (host = todo.shift());) {
+    const relay = new Relay('wss://' + host)
+    let problem = 'no answer'
+    relay.on('problem', why => { problem = why.replaceAll(host, '<host>').replace(/\d+\.\d+\.\d+\.\d+/g, '<ip>') })
+    const ok = await within(Promise.race([new Promise(resolve => relay.once('ready', () => resolve(true))), new Promise(resolve => relay.once('problem', () => resolve(false)))]), CONNECT_MS)
+    if (ok) { open.push({ host, relay, ms: relay.openMs }); console.log(`  reached ${host} in ${relay.openMs} ms`) } else { relay.close(); refused.set(problem, [...refused.get(problem) ?? [], host]) }
+  }
+}))
+open.sort((a, b) => a.ms - b.ms)
+say(`reached ${open.length} of ${RELAYS.length}: ${open.map(r => `${r.host} ${r.ms} ms`).join(', ') || 'none'}`)
+for (const [why, hosts] of refused) say(`not reached (${why}): ${hosts.join(', ')}`)
+
+// 2. Do events arrive? The fastest five.
 const usable = []
-await Promise.all(RELAYS.map(async (host) => {
-  const listen = new Relay('wss://' + host, to), write = new Relay('wss://' + host)
-  const refused = new Set(), sent = new Map(), took = []
-  let problem = null
-  for (const relay of [listen, write]) relay.on('problem', why => { problem = why })
-  write.on('no', (_, why) => refused.add(String(why).slice(0, 80)))
-  listen.on('event', e => { if (sent.has(e.id)) { took.push(Date.now() - sent.get(e.id)); sent.delete(e.id) } })
-  const ready = await within(Promise.all([listen, write].map(relay => new Promise(resolve => relay.once('ready', () => resolve(true))))), 15_000)
-  for (let i = 0; ready && i < 5; i++) {
+await Promise.all(open.slice(0, 5).map(async ({ host, relay }) => {
+  const to = crypto.randomBytes(32).toString('hex'), sent = new Map(), took = []
+  let no = ''
+  relay.on('no', (_, why) => { no = String(why).slice(0, 80) })
+  const heard = await within(relay.listen(to, e => { if (sent.has(e.id)) { took.push(Date.now() - sent.get(e.id)); sent.delete(e.id) } }), 15_000)
+  for (let i = 0; heard && i < 3; i++) {
     const e = event(to, crypto.randomBytes(300).toString('base64'))
     sent.set(e.id, Date.now())
-    write.send(e)
+    relay.send(e)
     await sleep(1_000)
   }
-  if (ready) await sleep(3_000)
+  if (heard) await sleep(4_000)
   took.sort((a, b) => a - b)
-  if (took.length === 5) usable.push({ host, ms: took[2] })
-  say(`relay ${host}: ${ready ? `${took.length} of 5 arrived, median ${took[took.length >> 1] ?? '-'} ms` : `no connection (${problem ?? 'timeout'})`}${refused.size ? `, refused: ${[...refused].join('; ')}` : ''}`)
-  listen.close()
-  write.close()
+  if (took.length === 3) usable.push({ host, ms: took[1] })
+  say(`events over ${host}: ${heard ? `${took.length} of 3, median ${took[took.length >> 1] ?? '-'} ms` : 'no answer to the subscription'}${no ? `, refused: ${no}` : ''}`)
 }))
+for (const { relay } of open) relay.close()
 
-// 2. An end-to-end encrypted conversation over the three fastest.
+// 3. An end-to-end encrypted conversation over the fastest three.
 const relays = usable.sort((a, b) => a.ms - b.ms).slice(0, 3).map(r => r.host)
 if (!relays.length) say('conversation: not tried, no relay works from here')
 else {
   const topic = crypto.randomBytes(32)
+  const from = Date.now()
+  const since = () => `${Date.now() - from} ms`
   const [a, b] = [0, 1].map(() => new PublicSwarm({ seed: crypto.randomBytes(32), relays }))
+  const times = []
+  for (const [name, side] of [['first', a], ['second', b]]) for (const relay of side.relays) relay.once('ready', () => times.push(`${name} side ${relay.url.slice(6)} ${relay.openMs} ms`))
   let heard = () => {}
   let connections = 0
   let got = 0
   a.on('connection', conn => conn.on('data', data => conn.write(data)))
-  const from = Date.now()
   const connected = new Promise(resolve => b.on('connection', conn => { connections++; conn.on('data', data => { got += data.length; heard() }); resolve(conn) }))
-  await a.join(topic, { server: true }).flushed()
+  await within(a.join(topic, { server: true }).flushed(), 60_000)
+  const listening = since()
   b.join(topic, { server: false, client: true })
-  const conn = await within(connected, 60_000)
-  say(`conversation over ${relays.join(', ')}: ${conn ? `connected in ${Date.now() - from} ms` : 'NOT connected in 60 s'}`)
+  const conn = await within(connected, 90_000)
+  say(`conversation over ${relays.join(', ')}: listening after ${listening}, ${conn ? `connected after ${since()}` : 'NOT connected in 90 s'}`)
+  say(`  connections opened: ${times.join(', ')}; sent again ${stats.resent}`)
   const echo = async (bytes) => {
     got = 0
     const at = Date.now()
@@ -63,9 +85,9 @@ else {
     return await within(back, 30_000) ?? 'lost'
   }
   if (conn) {
-    const times = []
-    for (let i = 0; i < 8; i++) times.push(await echo(200))
-    say(`there and back, 200 bytes: ${times.join(' ')} ms`)
+    const trips = []
+    for (let i = 0; i < 6; i++) trips.push(await echo(200))
+    say(`there and back, 200 bytes: ${trips.join(' ')} ms`)
     say(`there and back, 60 kB: ${await echo(60_000)} ms`)
     console.log('(quiet for 100 seconds...)')
     await sleep(100_000)

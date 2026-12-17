@@ -63,15 +63,19 @@ export class PublicSwarm extends EventEmitter {
     super()
     this.keyPair = NoiseSecretStream.keyPair(seed); this.urls = relays; this.prepare = prepare; this.conns = new Set(); this.closers = new Set(); this.destroyed = false
     this.dht = { stats: { requests: { responses: 0 } } }
+    // One connection per relay for everything: a new one can take long behind a proxy.
+    this.relays = relays.map(host => new Relay('wss://' + host))
+    for (const r of this.relays) r.on('ready', () => { this.dht.stats.requests.responses++ })
   }
   // Listens on `inbox` at every relay; send() puts one event on all of them.
   _line (inbox, key, onframe) {
-    const ids = new Set(), all = this.urls.map(u => new Relay('wss://' + u, inbox))
-    for (const r of all) {
-      r.on('ready', () => { this.dht.stats.requests.responses++ })
-      r.on('event', e => { if (ids.has(e.id)) return; ids.add(e.id); if (ids.size > 5000) ids.clear(); const f = unseal(key, e.content); if (f) onframe(f) })
+    const ids = new Set(), all = this.relays
+    const onevent = e => { if (ids.has(e.id)) return; ids.add(e.id); if (ids.size > 5000) ids.clear(); const f = unseal(key, e.content); if (f) onframe(f) }
+    const line = {
+      ready: Promise.any(all.map(r => r.listen(inbox, onevent))),
+      send: (to, f, data) => { const e = event(to, seal(key, f, data)); for (const r of all) if (r.send(e)) { stats.sent++; stats.bytes += e.content.length } },
+      close: () => { for (const r of all) r.forget(inbox); this.closers.delete(line.close) }
     }
-    const line = { ready: new Promise(r => { for (const x of all) x.once('ready', r) }), send: (to, f, data) => { const e = event(to, seal(key, f, data)); for (const r of all) if (r.send(e)) { stats.sent++; stats.bytes += e.content.length } }, close: () => { for (const r of all) r.close(); this.closers.delete(line.close) } }
     this.closers.add(line.close)
     return line
   }
@@ -108,5 +112,5 @@ export class PublicSwarm extends EventEmitter {
     }
     return { flushed: () => ready.then(() => true), refresh: async () => wake(), destroy: async () => stop() }
   }
-  async destroy () { if (this.destroyed) return; this.destroyed = true; for (const c of [...this.conns]) c.destroy(); await new Promise(r => setTimeout(r, 300)); for (const c of [...this.closers]) c() }
+  async destroy () { if (this.destroyed) return; this.destroyed = true; for (const c of [...this.conns]) c.destroy(); await new Promise(r => setTimeout(r, 300)); for (const c of [...this.closers]) c(); for (const r of this.relays) r.close() }
 }

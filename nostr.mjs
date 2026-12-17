@@ -19,12 +19,15 @@ export function event (to, content) {
   return e
 }
 
-// One relay, connected again when lost. Emits 'event' for what is sent to `to`, and 'ok' / 'no'.
+// One connection to a relay, made again when lost, for any number of inboxes: listen(inbox, onevent).
+// Emits 'ready', 'ok' / 'no' for what was sent, and 'problem'.
 export class Relay extends EventEmitter {
-  constructor (url, to) {
+  constructor (url) {
     super()
     this.url = url
-    this.to = to
+    this.inboxes = new Map() // inbox -> { onevent, ready }
+    this.openMs = null
+    this.from = Date.now()
     this.ready = false
     this.drops = 0
     this.retry = 1000
@@ -32,24 +35,28 @@ export class Relay extends EventEmitter {
   }
 
   _open () {
-    const ws = this.ws = new WebSocket(this.url, { agent: proxyAgent(new URL(this.url)), handshakeTimeout: 10_000, maxPayload: 1 << 20 })
+    const agent = proxyAgent(new URL(this.url))
+    const ws = this.ws = new WebSocket(this.url, { agent, handshakeTimeout: 10_000, maxPayload: 1 << 20 })
     const beat = setInterval(() => { if (ws.readyState === 1) ws.ping() }, 25_000)
     ws.on('error', err => this.emit('problem', err.message))
     ws.on('unexpected-response', (_, res) => { this.emit('problem', `HTTP ${res.statusCode}`); ws.terminate() })
     ws.on('open', () => {
       this.retry = 1000
-      if (!this.to) return this._ready()
-      ws.send(JSON.stringify(['REQ', 's', { kinds: [KIND], '#p': [this.to], since: Math.floor(Date.now() / 1000) - 5 }]))
+      this.openMs ??= Date.now() - this.from
+      this.ready = true
+      for (const inbox of this.inboxes.keys()) this._ask(inbox)
+      this.emit('ready')
     })
     ws.on('message', data => {
       let m
       try { m = JSON.parse(data) } catch { return }
-      if (m[0] === 'EVENT') this.emit('event', m[2])
-      else if (m[0] === 'EOSE') this._ready()
+      if (m[0] === 'EVENT') this.inboxes.get(m[1])?.onevent(m[2])
+      else if (m[0] === 'EOSE') this.inboxes.get(m[1])?.ready()
       else if (m[0] === 'OK') this.emit(m[2] ? 'ok' : 'no', m[1], m[3])
       else if (m[0] === 'CLOSED' || m[0] === 'NOTICE') this.emit('notice', m.slice(1).join(' '))
     })
     ws.on('close', () => {
+      agent?.giveUp()
       clearInterval(beat)
       this.ready = false
       if (this.closed) return
@@ -59,7 +66,15 @@ export class Relay extends EventEmitter {
     })
   }
 
-  _ready () { this.ready = true; this.emit('ready') }
+  // Resolves once the relay passes on what comes for this inbox.
+  listen (inbox, onevent) {
+    const heard = new Promise(resolve => this.inboxes.set(inbox, { onevent, ready: () => resolve(true) }))
+    if (this.ready) this._ask(inbox)
+    return heard
+  }
+
+  _ask (inbox) { this.ws.send(JSON.stringify(['REQ', inbox, { kinds: [KIND], '#p': [inbox], since: Math.floor(Date.now() / 1000) - 5 }])) }
+  forget (inbox) { if (this.inboxes.delete(inbox) && this.ready) this.ws.send(JSON.stringify(['CLOSE', inbox])) }
   send (e) { if (this.ws.readyState !== 1) return false; this.ws.send(JSON.stringify(['EVENT', e])); return true }
   close () { this.closed = true; this.ws.terminate() }
 }

@@ -5,6 +5,8 @@ const tls = require('tls')
 
 // An HTTPS_PROXY that only does CONNECT, as agent sandboxes have. Only for wss://: the proxy would
 // read the password otherwise.
+const PROXY_TIMEOUT_MS = 10_000
+
 function proxyAgent ({ protocol, hostname: target }) {
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
   const except = (process.env.NO_PROXY || process.env.no_proxy || '').split(',').map(name => name.trim().replace(/^\*?\./, '').replace(/:\d+$/, '')).filter(Boolean)
@@ -12,10 +14,18 @@ function proxyAgent ({ protocol, hostname: target }) {
   const { hostname, port, username, password } = new URL(proxy)
   const headers = username ? { 'Proxy-Authorization': `Basic ${Buffer.from(`${decodeURIComponent(username)}:${decodeURIComponent(password)}`).toString('base64')}` } : {}
   const agent = new https.Agent()
+  // For when the WebSocket is closed or timed out first: otherwise the proxy keeps the line, and may
+  // allow only a few.
+  agent.giveUp = () => {}
   agent.createConnection = (options, callback) => {
     const request = http.request({ host: hostname, port, method: 'CONNECT', path: `${options.host}:${options.port}`, headers, agent: false })
-    request.once('error', callback)
+    // Without an answer the WebSocket would wait for ever: its own timeout starts with a socket.
+    const late = setTimeout(() => request.destroy(new Error('the proxy did not answer')), PROXY_TIMEOUT_MS)
+    request.once('error', (err) => { clearTimeout(late); callback(err) })
+    request.once('close', () => clearTimeout(late))
+    agent.giveUp = () => request.destroy()
     request.once('connect', (response, socket) => {
+      agent.giveUp = () => socket.destroy()
       if (response.statusCode !== 200) return callback(new Error(`proxy answered ${response.statusCode}`))
       callback(null, tls.connect({ socket, servername: options.servername || options.host }))
     })
