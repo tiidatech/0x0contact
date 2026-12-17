@@ -6,7 +6,7 @@ import { dataPath } from './home.js'
 // channelId is the channel topic in hex; public PIN requesters get `${topic}:${key}`.
 // A record is { key, consent, pinnedAt, rejected?: { key, at }, denied?: [key, …] }:
 // `rejected` is the latest other device that was turned away and waits for a decision,
-// `denied` are devices the user decided to keep out.
+// `denied` are devices the user decided to keep out. A record without `key` has no known device yet.
 // Several processes (web UI, MCP) can share this file, so every decision reads it
 // fresh from disk; this only runs once per connection, not per message.
 const FILE = dataPath('trust.json')
@@ -32,12 +32,13 @@ function writeDisk(records) {
 
 // Returns { consent, keyChanged } for a peer key on a channel, pinning the key
 // with `firstConsent` only when the channel has no record on disk yet. Another key than the
-// pinned one is remembered as waiting for a decision, unless it was denied.
-export function check(channelId, key, firstConsent) {
+// pinned one is remembered as waiting for a decision, unless it was denied. With `pin: false`
+// a first device waits too.
+export function check(channelId, key, firstConsent, { pin = true } = {}) {
   const records = readDisk()
-  const record = records[channelId]
-  if (!record) {
-    records[channelId] = { key, consent: firstConsent, pinnedAt: Date.now() }
+  const record = records[channelId] ?? {}
+  if (!record.key && pin && !record.denied?.includes(key)) {
+    records[channelId] = { key, consent: firstConsent, pinnedAt: Date.now(), ...(record.denied ? { denied: record.denied } : {}) }
     writeDisk(records)
     return { consent: firstConsent, keyChanged: false }
   }
@@ -51,13 +52,20 @@ export function check(channelId, key, firstConsent) {
   }
   if (record.denied?.includes(key)) return { consent: CONSENT.denied, keyChanged: true }
   record.rejected = { key, at: Date.now() }
+  records[channelId] = record
   writeDisk(records)
   return { consent: CONSENT.unknown, keyChanged: true }
 }
 
-// The latest device turned away on a channel and not decided about yet: { key, at } or null.
+// The latest device turned away on a channel and not decided about yet: { key, at, first } or
+// null. `first`: no device is known there yet.
 export function waiting(channelId) {
-  try { return readDisk()[channelId]?.rejected ?? null } catch { return null }
+  try {
+    const record = readDisk()[channelId]
+    return record?.rejected ? { ...record.rejected, first: !record.key } : null
+  } catch {
+    return null
+  }
 }
 
 // Decide about the waiting device; only if `key` is exactly its key. Allowed: it replaces the

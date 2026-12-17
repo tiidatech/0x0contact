@@ -330,10 +330,11 @@ const seenStore = {
 const stubs = {
   '../core/swarm.js': {
     createSwarm: () => new FakeSwarm(),
-    openChannel: (topic, onConnection) => { const swarm = new FakeSwarm(); swarm.on('connection', onConnection); return swarm }
+    openChannel: (topic, proof, onConnection) => { const swarm = new FakeSwarm(); swarm.on('connection', onConnection); return swarm }
   },
   '../core/network-check.js': { combineStates },
   '../core/channel.js': { channelSecret },
+  '../core/pin-proof.js': { pinProof: () => null },
   '../core/message.js': { createMessage, createFileMessage, createPinMigrate, parseMessage },
   '../core/pin.js': { generatePin },
   '../core/expiry.js': { scheduleAt, DURATION_RE, parseExpiry },

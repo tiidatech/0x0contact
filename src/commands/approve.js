@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
+import { pinProof } from '../core/pin-proof.js'
 import { resolveRequesterRef } from '../core/contact-ref.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
 import { createMessage, createPinMigrate } from '../core/message.js'
@@ -42,7 +43,7 @@ export async function cmdApprove(shortKey, message) {
   }).start()
 
   const topic = channelSecret(identity.number, targetPin.value)
-  const swarm = createSwarm(topic)
+  const swarm = createSwarm(topic, pinProof(identity.number, targetPin.value))
   let approved = false
 
   swarm.join(topic, { server: true, client: true })
@@ -58,6 +59,7 @@ export async function cmdApprove(shortKey, message) {
     // 専用 PIN を生成して pin_migrate を送信
     const newPinValue = generatePin(targetPin.value.length)
     const newPin = pinsStore.create({ value: newPinValue, label: '', expiry: 'none', expiresAt: null, type: 'direct' })
+    conn.sendProof?.()
     conn.write(createPinMigrate(identity.number, newPinValue))
 
     // 承認メッセージを送信

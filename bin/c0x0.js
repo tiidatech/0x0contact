@@ -183,6 +183,14 @@ program
   .option('--new-token', 'with --http: replace the password in the connector URL')
   .action(cmd('mcp', 'cmdMcp'))
 
+program
+  .command('relay')
+  .description('let a 0x0 on a network without UDP connect through this machine (for yourself or people you know well)')
+  .option('--port <port>', 'port on this machine; default 8791', parsePort)
+  .option('--url <https-url>', 'the public HTTPS address in front of it, to print the full relay address')
+  .option('--new-token', 'replace the password in the relay address')
+  .action(cmd('relay', 'cmdRelay'))
+
 const web = cmd('web', 'cmdWeb')
 program
   .command('web')

@@ -1,6 +1,7 @@
 import chalk from 'chalk'
 import { openChannel } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
+import { pinProof } from '../core/pin-proof.js'
 import { parseMessage } from '../core/message.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
 import { admitPeer } from '../core/peer-gate.js'
@@ -108,7 +109,7 @@ export async function cmdListen({ pin: pinFilter } = {}) {
         if (pin.expiry === 'once') await stop({ revoke: true })
       })
     }
-    swarm = openChannel(topic, onConnection)
+    swarm = openChannel(topic, pinProof(identity.number, pin.value), onConnection)
     swarm.join(topic, { server: true, client: true })
     network ??= swarm.network
   }

@@ -3,20 +3,70 @@ import Hyperswarm from 'hyperswarm'
 import * as peerSecret from '../storage/peer-secret.js'
 import { startWebHost } from './webrtc-host.js'
 import { watchNetwork } from './network-check.js'
+import { createProof, readProof } from './pin-proof.js'
+import { openSwarm } from './shared-node.js'
+import { relayUrl } from './relay-setting.js'
+import relayClient from '../relay/client.cjs'
 
 // One swarm per channel, with a key derived from this device's secret and the
 // channel topic: stable across restarts (so peers can pin it) but different on
-// every channel (so PINs cannot be linked to each other).
-export function createSwarm(topic) {
+// every channel (so PINs cannot be linked by key). They share one DHT node, so one port.
+// `proof` is pinProof(number, pin) of the channel. Its connections have sendProof(), for the
+// moment the peer is admitted. Through a relay the proofs were exchanged before the swarm hands
+// the connection over, and `conn.proven` says whether the peer's counts (peer-gate.js).
+export function createSwarm(topic, proof) {
   const seed = crypto.createHmac('sha256', peerSecret.load()).update(topic).digest()
-  const swarm = new Hyperswarm({ seed, ...testBootstrap() })
+  const swarm = relayUrl() ? relayed(seed, proof) : openSwarm({ seed, ...testBootstrap() })
+  if (!relayUrl()) swarm.on('connection', conn => { conn.sendProof = () => conn.write(createProof(proof, conn)) })
   swarm.network = watchNetwork(swarm)
   return swarm
 }
 
+// For networks that block UDP: the DHT node is in a relay (ADR 0014).
+function relayed(seed, proof) {
+  return new relayClient.RelaySwarm(Hyperswarm, { seed, url: relayUrl(), prepare: (conn, ready) => exchangeProofs(conn, proof, ready) })
+}
+
+// Long enough for a slow line. Older versions say hello at once, so only silent ones wait it out.
+const PROOF_TIMEOUT_MS = 5_000
+
+// Sends our proof and reads the peer's first frame; sets conn.proven and calls ready(), in the
+// same tick, so no later frame is missed. A first frame that is not a proof is put back, for a
+// known device of an older version.
+function exchangeProofs(conn, proof, ready) {
+  const settle = (proven) => {
+    clearTimeout(timer)
+    conn.off('data', onData)
+    conn.proven = proven && proof.strong
+    ready()
+  }
+  const onData = (data) => {
+    const result = readProof(proof, conn, data)
+    if (result === 'other') conn.unshift(data)
+    settle(result === 'proof')
+  }
+  const timer = setTimeout(() => settle(false), PROOF_TIMEOUT_MS)
+  conn.on('error', () => {})
+  conn.on('data', onData)
+  conn.once('close', () => clearTimeout(timer))
+  conn.write(createProof(proof, conn))
+}
+
+// For the commands that wait for one peer: Hyperswarm looks once and then again after 10 minutes,
+// so look again after 2, 5, 10, 20 and then every 30 s while `wanted()` says so.
+const LOOK_AGAIN_MS = [2_000, 3_000, 5_000, 10_000, 10_000, 30_000]
+export function keepLooking(session, server, wanted) {
+  const again = (i) => setTimeout(() => {
+    if (session.destroyed) return
+    if (wanted()) Promise.resolve(session.refresh({ client: true, server })).catch(() => {})
+    again(Math.min(i + 1, LOOK_AGAIN_MS.length - 1))
+  }, LOOK_AGAIN_MS[i]).unref()
+  again(0)
+}
+
 // A swarm with a throwaway key that joins nothing, to see whether the network answers (doctor).
 export function createProbe() {
-  const swarm = new Hyperswarm(testBootstrap())
+  const swarm = relayUrl() ? new relayClient.RelaySwarm(Hyperswarm, { url: relayUrl() }) : new Hyperswarm(testBootstrap())
   swarm.network = watchNetwork(swarm)
   return swarm
 }
@@ -36,8 +86,8 @@ function testBootstrap() {
 // A channel this device receives on: the swarm plus the web chat host, so
 // browsers (WebRTC) and Hyperswarm peers reach the same onConnection handler.
 // The returned swarm's destroy() closes both.
-export function openChannel(topic, onConnection) {
-  const swarm = createSwarm(topic)
+export function openChannel(topic, proof, onConnection) {
+  const swarm = createSwarm(topic, proof)
   swarm.on('connection', onConnection)
   const web = startWebHost({ topic, keyPair: swarm.keyPair, onConnection })
   const destroySwarm = swarm.destroy.bind(swarm)

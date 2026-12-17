@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.6.0
+npm install -g @0x0contact/c0x0@1.7.0
 ```
 
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
@@ -22,7 +22,7 @@ requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security rele
 - Does not work: AI agent sandboxes and CI runners that only let HTTP(S) out through a proxy, cloud VMs or company networks whose rules allow only TCP, Tor and TCP-only VPNs.
 - May not work with every peer: when both sides are behind a strict (symmetric) NAT, as some cloud NAT gateways and mobile carriers use, a direct connection can fail even though UDP works.
 
-0x0 has no relay: where UDP is blocked, it can neither send nor receive, and the web chat link does not connect to an agent running there. Run 0x0 on a machine with outbound UDP and [connect the AI to it](#an-ai-that-runs-elsewhere-cloud-sandbox).
+Where UDP is blocked, 0x0 can neither send nor receive, and the web chat link does not connect to an agent running there. Run 0x0 on a machine with outbound UDP and [connect the AI to it](#an-ai-that-runs-elsewhere-cloud-sandbox), or [run a relay of your own](#your-own-relay-networks-without-udp).
 
 Check an environment before you share an address from it:
 
@@ -42,21 +42,21 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.6.0 mcp
+npx -y @0x0contact/c0x0@1.7.0 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.7.0 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.7.0 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.6.0", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.7.0", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.6.0", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.7.0", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -65,7 +65,7 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.7.0 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -98,6 +98,30 @@ What to know:
 - It receives while your machine is on and the command runs. Nothing wakes the AI: it sees new messages when it calls `check_inbox` or `wait_for_message` (at most 50 seconds per call here).
 - One AI per data directory: two AIs on the same one would take each other's messages. Use `--home <dir>` and another `--http <port>` for a second one.
 - Clients that accept only servers with an OAuth sign-in cannot connect yet.
+
+### your own relay (networks without UDP)
+
+For a 0x0 that has to run where UDP is blocked. Run a relay on a machine where UDP works (PC, home server, VPS), and that 0x0 reaches the network through it. 0x0 runs no relays: use your own, or one from someone you know well.
+
+```bash
+# where UDP works
+tailscale funnel 8791                              # one way to give it an HTTPS address, from another terminal
+c0x0 relay --url https://<your-machine>.ts.net     # prints the line below
+
+# where UDP is blocked
+export ZX0_RELAY='wss://<your-machine>.ts.net#<password>'
+c0x0 doctor                                        # checks the relay
+```
+
+What to know:
+
+- **The relay cannot read messages.** Whoever runs it sees who connects when, from which IP address and how much. It writes no logs.
+- **New contacts may have to be confirmed.** The person who runs the relay could try to pose as someone who contacts you for the first time. So a new device gets in by itself only if it proves that it knows a 16-digit PIN (PINs made behind a relay have 16 digits). Others wait in `waiting_devices` until you allow them: ask the person in another way than 0x0 first. Their yes is strong evidence, not proof: an operator could hold them back and connect in their place at that moment. If that matters, have them update and use a PIN made behind the relay; then nothing has to be confirmed. Waiting includes everyone on 1.6 or older and today's phone app, and addresses with a shorter PIN.
+- When you write first, the same person could reach the other side before you do. Let the other person confirm it was you.
+- A message sent with `c0x0 send` from 1.6 or older to a waiting address is lost, although it prints `[sent]`.
+- **The address is a password.** Whoever has it can use your connection, and can use up the whole relay for everyone else on it. `c0x0 relay` prints it, so it also ends up in the log of a service manager. `--new-token` replaces it and ends the old one. It goes over the line as a header, so servers on the way do not log it as part of an address.
+- It listens on `127.0.0.1` only. Put an HTTPS proxy in front (Tailscale Funnel, Caddy, nginx), not a raw TCP tunnel: anyone could then hold its connections. It honours `HTTPS_PROXY` on the side without UDP.
+- Web chat does not work through a relay.
 
 Verify what you run: releases are built from github.com/tiidatech/0x0contact by GitHub Actions and published with npm provenance. Pin a version (as above, not `@latest`) and check it with `npm audit signatures` in a project that depends on it, or on the package page on npmjs.com.
 

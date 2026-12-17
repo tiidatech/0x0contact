@@ -1,8 +1,9 @@
 import readline from 'readline'
 import chalk from 'chalk'
 import ora from 'ora'
-import { createSwarm } from '../core/swarm.js'
+import { createSwarm, keepLooking } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
+import { pinProof } from '../core/pin-proof.js'
 import { createMessage, parseMessage } from '../core/message.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
@@ -24,7 +25,7 @@ export async function cmdChat(theirNumber, pin) {
   const history = openChatHistory(identity, theirNumber, pin)
   const { localPin } = history
   const topic = channelSecret(theirNumber, pin)
-  const swarm = createSwarm(topic)
+  const swarm = createSwarm(topic, pinProof(theirNumber, pin))
   let activeConn = null
   let rl = null
   let channelStopped = false
@@ -61,7 +62,7 @@ export async function cmdChat(theirNumber, pin) {
     }
   })
 
-  swarm.join(topic, { server: true, client: true })
+  keepLooking(swarm.join(topic, { server: true, client: true }), true, () => !activeConn && !channelStopped)
 
   swarm.on('connection', (conn, peerInfo) => {
     if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {

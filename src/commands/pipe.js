@@ -4,8 +4,9 @@
 // stderr: ログのみ
 
 import { createInterface } from 'readline'
-import { createSwarm } from '../core/swarm.js'
+import { createSwarm, keepLooking } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
+import { pinProof } from '../core/pin-proof.js'
 import { createMessage, parseMessage } from '../core/message.js'
 import { NO_UDP_TEXT } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
@@ -30,7 +31,7 @@ export async function cmdPipe(theirNumber, pin) {
   }
 
   const topic = channelSecret(theirNumber, pin)
-  const swarm = createSwarm(topic)
+  const swarm = createSwarm(topic, pinProof(theirNumber, pin))
   let activeConn = null
   const history = openChatHistory(identity, theirNumber, pin)
   const { localPin } = history
@@ -63,7 +64,7 @@ export async function cmdPipe(theirNumber, pin) {
     }
   })
 
-  swarm.join(topic, { server: true, client: true })
+  keepLooking(swarm.join(topic, { server: true, client: true }), true, () => !activeConn && !channelStopped)
 
   swarm.on('connection', (conn, peerInfo) => {
     if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {

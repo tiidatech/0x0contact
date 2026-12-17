@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import WebSocket from 'ws'
+import { relayUrl } from './relay-setting.js'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { dataChannelStream } from './datachannel-stream.js'
 
@@ -42,7 +43,8 @@ export function signChallenge (room, nonce, secretKey) {
 // Does nothing when node-datachannel (an optional dependency) is missing or
 // ZX0_WEB_CHAT=off.
 // Web chat is on unless ZX0_WEB_CHAT=off (Agent Safe Mode sets that unless ZX0_WEB_CHAT=on).
-export const webChatEnabled = () => process.env.ZX0_WEB_CHAT !== 'off'
+// Off behind a relay: it needs UDP, and a browser cannot prove that it knows the PIN (pin-proof.js).
+export const webChatEnabled = () => process.env.ZX0_WEB_CHAT !== 'off' && !relayUrl()
 
 export function startWebHost ({ topic, keyPair, onConnection, signalUrl = SIGNAL_URL, rtc = loadRtc }) {
   if (!webChatEnabled()) return { close () {} }

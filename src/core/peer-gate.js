@@ -13,14 +13,19 @@ export const PEER_REFUSED = 'their device changed, or is not one you allowed'
 // send, chat, pipe and listen. Returns { peer } for the device known on this channel (the first
 // one ever is pinned). Any other is closed before anything is written to it or read from it and
 // { rejected: key } is returned, or {} when it was denied earlier or cannot be checked.
+// Through a relay the first device is only pinned when it proved that it knows the PIN
+// (conn.proven, swarm.js); otherwise it waits for a decision like any other device.
 export function admitPeer({ channelId, conn, peerInfo }) {
   conn.on('error', () => {})
   const key = conn.remotePublicKey?.toString('hex')
   let rejected
   if (key) {
     try {
-      const { consent, keyChanged } = trustStore.check(channelId, key, CONSENT.allowed)
-      if (consent === CONSENT.allowed) return { peer: { key, consent, keyChanged } }
+      const { consent, keyChanged } = trustStore.check(channelId, key, CONSENT.allowed, { pin: conn.proven !== false })
+      if (consent === CONSENT.allowed) {
+        conn.sendProof?.()
+        return { peer: { key, consent, keyChanged } }
+      }
       if (consent !== CONSENT.denied) rejected = key
     } catch {} // an unreadable trust store trusts nobody
   }

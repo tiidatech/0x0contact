@@ -1,7 +1,8 @@
 import chalk from 'chalk'
 import ora from 'ora'
-import { createSwarm } from '../core/swarm.js'
+import { createSwarm, keepLooking } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
+import { pinProof } from '../core/pin-proof.js'
 import { createMessage } from '../core/message.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
@@ -25,7 +26,7 @@ export async function cmdSend(theirNumber, pin, content) {
   }).start()
 
   const topic = channelSecret(theirNumber, pin)
-  const swarm = createSwarm(topic)
+  const swarm = createSwarm(topic, pinProof(theirNumber, pin))
   // Set on the first connection, so the offline timeout can no longer queue a
   // copy of a message that is already on its way (and a second peer gets nothing).
   let connected = false
@@ -45,7 +46,7 @@ export async function cmdSend(theirNumber, pin, content) {
     }
   })
 
-  swarm.join(topic, { server: false, client: true })
+  keepLooking(swarm.join(topic, { server: false, client: true }), false, () => !connected)
 
   swarm.on('connection', async (conn, peerInfo) => {
     if (!admit(conn, peerInfo)) {

@@ -36,6 +36,24 @@ test('consent set in one process is seen by the other', () => {
   assert.strictEqual(webUi.check('chan', KEY_A, 'allowed').consent, 'denied')
 })
 
+test('a first device that may not be pinned waits; a proven or allowed one becomes the known one', () => {
+  const C = 'cc'.repeat(32)
+  assert.deepStrictEqual(mcp.check('first', KEY_A, 'allowed', { pin: false }), { consent: 'unknown', keyChanged: true })
+  assert.strictEqual(webUi.waiting('first').key, KEY_A)
+  assert.strictEqual(webUi.waiting('first').first, true)
+  assert.ok(mcp.decide('first', KEY_A, 'denied'))
+  assert.strictEqual(mcp.check('first', KEY_A, 'allowed').consent, 'denied', 'denied stays denied without a known device')
+  assert.strictEqual(mcp.check('first', KEY_B, 'allowed').consent, 'allowed')
+  assert.strictEqual(mcp.check('first', KEY_B, 'allowed', { pin: false }).consent, 'allowed', 'the known device needs no proof')
+  assert.strictEqual(mcp.check('first', KEY_A, 'allowed').consent, 'denied')
+  mcp.check('second', KEY_A, 'allowed', { pin: false })
+  assert.ok(mcp.decide('second', KEY_A, 'allowed'))
+  assert.strictEqual(mcp.check('second', KEY_A, 'allowed', { pin: false }).consent, 'allowed')
+  assert.strictEqual(mcp.check('second', C, 'allowed').consent, 'unknown')
+  assert.strictEqual(webUi.waiting('second').first, false)
+  for (const channel of ['first', 'second']) mcp.forget(channel)
+})
+
 test('a waiting device: latest only, decided by its exact key, seen by every process', () => {
   const KEY_C = 'cc'.repeat(32)
   webUi.check('w', KEY_A, 'allowed')

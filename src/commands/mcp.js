@@ -4,11 +4,13 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import * as identityStore from '../storage/identity.js'
 import { createMcpAgent } from '../mcp/server.js'
 import { DEFAULT_PORT, startMcpHttp } from '../mcp/http.js'
-import * as mcpToken from '../storage/mcp-token.js'
+import { urlToken } from '../storage/url-token.js'
+
+const mcpToken = urlToken('mcp')
 
 const { version } = createRequire(import.meta.url)('../../package.json')
 
-function stopper(stopFirst, shutdown) {
+export function stopper(stopFirst, shutdown) {
   let stopping = false
   const stop = async () => {
     if (stopping) return
@@ -69,7 +71,7 @@ async function serveHttp({ safe, port = DEFAULT_PORT, url, newToken }) {
   await agent.start()
 }
 
-function publicBase(url) {
+export function publicBase(url) {
   let parsed
   try { parsed = new URL(url) } catch { throw new Error(`not a URL: ${url}`) }
   if (parsed.protocol !== 'https:') throw new Error('--url must start with https://, or the password in it could be read on the way')

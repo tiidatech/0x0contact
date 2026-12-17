@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto'
 import { createSwarm, openChannel } from '../core/swarm.js'
 import { combineStates } from '../core/network-check.js'
 import { channelSecret } from '../core/channel.js'
+import { pinProof } from '../core/pin-proof.js'
 import { createMessage, createFileMessage, createPinMigrate, parseMessage } from '../core/message.js'
 import { createAckSender, createHello, isFrameId, receiveFrame, safeWrite } from '../core/legacy-ack.js'
 import { generatePin } from '../core/pin.js'
@@ -666,7 +667,7 @@ export function createApiHandler(ws) {
         sendStatus(target, entry.channelId, 'disconnected')
       })
     }
-    entry.swarm = openChannel(topic, onConnection)
+    entry.swarm = openChannel(topic, pinProof(identity.number, pin.value), onConnection)
     entry.discovery = entry.swarm.join(topic, { server: true, client: true })
   }
 
@@ -697,6 +698,7 @@ export function createApiHandler(ws) {
       conns.set(pubKeyHex, conn)
       entry.peers.set(pubKeyHex, peer)
       // Requesters' messages are ACKed (ADR 0010); replies on a public PIN are written as before.
+      conn.sendProof?.()
       safeWrite(conn, createHello())
 
       sendEvent('lobby.connected', { pinId: pin.id, pubKeyHex })
@@ -761,7 +763,7 @@ export function createApiHandler(ws) {
         sendEvent('lobby.disconnected', { pinId: pin.id, pubKeyHex })
       })
     }
-    entry.swarm = openChannel(topic, onConnection)
+    entry.swarm = openChannel(topic, pinProof(identity.number, pin.value), onConnection)
     entry.discovery = entry.swarm.join(topic, { server: true, client: true })
   }
 
@@ -873,7 +875,7 @@ export function createApiHandler(ws) {
 
   async function openContactConnection(contact) {
     const topic = channelSecret(contact.theirNumber, contact.theirPin)
-    const swarm = createSwarm(topic)
+    const swarm = createSwarm(topic, pinProof(contact.theirNumber, contact.theirPin))
     const entry = { swarm, conn: null, channelId: topic.toString('hex'), sender: contactSender(contact), lookups: 0, lookupTimer: null }
     contactConnections.set(contact.id, entry)
     const target = { contactId: contact.id }
@@ -940,6 +942,10 @@ export function createApiHandler(ws) {
         scheduleLookup(contact.id, entry)
       })
     })
+
+    // Hyperswarm looks once and then again after 10 minutes. The first look can come too early
+    // (the address is still being announced) or fail, so keep looking from the start.
+    scheduleLookup(contact.id, entry)
   }
 
   // Keep looking for the known device, ever less often. A connection they close

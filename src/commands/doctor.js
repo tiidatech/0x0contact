@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import WebSocket from 'ws'
 import { createProbe } from '../core/swarm.js'
 import { NETWORK_TIMEOUT_MS } from '../core/network-check.js'
+import { relayUrl } from '../core/relay-setting.js'
 import { SIGNAL_URL, webChatEnabled } from '../core/webrtc-host.js'
 
 const TCP_TIMEOUT_MS = 5_000
@@ -11,6 +12,7 @@ const ADVICE = {
   udp_blocked: [
     'web traffic gets out, but nothing answers over UDP. 0x0 needs outbound UDP to send and to receive',
     'allow outbound UDP (any port) for this machine or sandbox, or run `c0x0 mcp --http` on your own machine and connect the AI to it',
+    'or use a relay that you or someone you know well runs: https://0x0.contact/doc#relay',
     'web chat needs UDP on this side too, so it does not help here'
   ],
   no_reply: [
@@ -35,9 +37,31 @@ function checkWeb() {
   })
 }
 
+const RELAY_ADVICE = {
+  ok: ['the relay lets 0x0 connect'],
+  relay_unreachable: ['the relay in ZX0_RELAY does not answer, or refuses its password', 'check that `c0x0 relay` runs there, that its HTTPS address is up, and that the password was not replaced']
+}
+
+async function checkRelay({ json }) {
+  if (!json) console.log(chalk.gray('// checking the relay...'))
+  const probe = createProbe()
+  const relay = await probe.network.settled
+  const replyMs = probe.network.replyMs()
+  const result = relay === 'ok' ? 'ok' : 'relay_unreachable'
+  if (json) {
+    console.log(JSON.stringify({ can_connect: relay === 'ok', result, relay, relay_reply_ms: replyMs, advice: RELAY_ADVICE[result] }, null, 2))
+  } else {
+    console.log(chalk.gray('relay  ') + (relay === 'ok' ? `ok (${replyMs} ms)` : `no reply in ${NETWORK_TIMEOUT_MS / 1000} s`))
+    for (const line of RELAY_ADVICE[result]) console.log(chalk.gray(`// ${line}`))
+  }
+  await probe.destroy().catch(() => {})
+  process.exit(relay === 'ok' ? 0 : 1)
+}
+
 // Says whether 0x0 can work on this network. Reads and writes nothing in the data directory,
 // and joins no channel. Exits 1 when it cannot.
 export async function cmdDoctor({ json = false } = {}) {
+  if (relayUrl()) return checkRelay({ json })
   if (!json) console.log(chalk.gray('// checking the network...'))
   const probe = createProbe()
   const [udp, web] = await Promise.all([probe.network.settled, checkWeb()])
