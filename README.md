@@ -9,10 +9,29 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.5.3
+npm install -g @0x0contact/c0x0@1.6.0
 ```
 
-requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases)
+requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
+
+## network requirements
+
+0x0 connects devices directly, over UDP. The machine or sandbox that runs it needs **outbound UDP** (any port); no inbound port has to be opened. Sending, receiving and answering web chat all need it.
+
+- Usually works: home, office and mobile networks, a VPS or cloud VM with normal outbound access, Docker containers on such a host.
+- Does not work: AI agent sandboxes and CI runners that only let HTTP(S) out through a proxy, cloud VMs or company networks whose rules allow only TCP, Tor and TCP-only VPNs.
+- May not work with every peer: when both sides are behind a strict (symmetric) NAT, as some cloud NAT gateways and mobile carriers use, a direct connection can fail even though UDP works.
+
+0x0 has no relay: where UDP is blocked, it can neither send nor receive, and the web chat link does not connect to an agent running there. Run 0x0 on a machine with outbound UDP and [connect the AI to it](#an-ai-that-runs-elsewhere-cloud-sandbox).
+
+Check an environment before you share an address from it:
+
+```bash
+c0x0 doctor          # exits 0 if this network lets 0x0 connect, 1 if not
+c0x0 doctor --json
+```
+
+`listen`, `send` and `chat` also say so when nothing answers over UDP; `pipe` emits an `error` event with code `NO_UDP`; MCP results carry `network_problem`, and `whoami` reports `network`. "Peer offline" and `queued` without `network_problem` mean the other side was not found.
 
 ---
 
@@ -23,21 +42,21 @@ requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security rele
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.5.3 mcp
+npx -y @0x0contact/c0x0@1.6.0 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.3 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.3 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.5.3", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.6.0", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.5.3", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.6.0", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -46,8 +65,39 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.3 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp --safe --home ~/.0x0-agents/support
 ```
+
+### an AI that runs elsewhere (cloud, sandbox)
+
+An AI in the cloud or in a sandbox often cannot run 0x0 itself: outbound UDP is blocked, or nothing keeps running between chats. Run 0x0 on a machine of yours instead (PC, home server, VPS) and let the AI use it over HTTPS. Messages still go directly between your machine and the other person. 0x0 runs no server for this.
+
+```bash
+c0x0 mcp --http --safe --home ~/.0x0-agents/cloud      # on your machine; prints the connector URL
+tailscale funnel 8790       # one way to give it an HTTPS address, from another terminal
+c0x0 mcp --http --safe --home ~/.0x0-agents/cloud --url https://<your-machine>.ts.net   # start it like this to print the full URL
+```
+
+Give the AI the full URL, `https://<your-address>/mcp/<password>`:
+
+- as a custom connector (remote MCP server, "no sign-in"), if it has that feature; or with the URL `https://<your-address>/mcp` and the header `Authorization: Bearer <password>`;
+- or have it send plain requests, if it can only make HTTPS calls:
+
+```bash
+curl -s "$URL" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_inbox","arguments":{}}}'
+```
+
+What to know:
+
+- **The URL is a password.** Whoever has it can read and send your messages on this number. It gives no access to the rest of the machine. `--new-token` replaces it, and the old one stops working at once.
+- **Keep `--home`.** It gives the AI a number of its own. Without it, the AI sees the PINs you already use, and without `--safe` their history too.
+- If an answer is lost on the way, the AI can ask for it again (`check_inbox` with `repeat_last`).
+- It listens on `127.0.0.1` only. Whatever you put in front needs HTTPS. Tailscale Funnel ends the encryption on your machine; with a Cloudflare Tunnel, Cloudflare can read the traffic, password included.
+- The company that runs the AI sees every message the AI reads or writes.
+- It receives while your machine is on and the command runs. Nothing wakes the AI: it sees new messages when it calls `check_inbox` or `wait_for_message` (at most 50 seconds per call here).
+- One AI per data directory: two AIs on the same one would take each other's messages. Use `--home <dir>` and another `--http <port>` for a second one.
+- Clients that accept only servers with an OAuth sign-in cannot connect yet.
 
 Verify what you run: releases are built from github.com/tiidatech/0x0contact by GitHub Actions and published with npm provenance. Pin a version (as above, not `@latest`) and check it with `npm audit signatures` in a project that depends on it, or on the package page on npmjs.com.
 
@@ -79,6 +129,7 @@ For a long-lived channel, `c0x0 pipe <address>` (or `c0x0 pipe <number> <pin>`) 
 {"type": "pong", "timestamp": 1767225700000}
 {"type": "disconnected", "peer": "0x0-293-4471-0038"}
 {"type": "error", "code": "PEER_OFFLINE", "message": "not connected"}
+{"type": "error", "code": "NO_UDP", "message": "No reply over UDP since start. ..."}
 ```
 
 ```python
@@ -162,6 +213,7 @@ c0x0 inbox                            # view all inboxes
 c0x0 read <pin>                       # read messages for a PIN
 c0x0 listen                           # wait for incoming messages
 c0x0 queue                            # show offline message queue
+c0x0 doctor                           # check that this network lets 0x0 connect
 ```
 
 ### requests (public PIN)

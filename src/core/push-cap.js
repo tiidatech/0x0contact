@@ -132,7 +132,7 @@ export function createCapStore({ fsImpl, pathImpl, baseDir, max = PUSH_CAP.maxCh
 }
 
 // Receiver side: write my capability once per connection, after the peer's hello.
-// `current()` returns my capability string (opted in), null (opted out after opting in: peers
+// `current(channel)` returns my capability for that chat (opted in), null (opted out after opting in: peers
 // must forget it) or undefined (never opted in: nothing to say). `preview(channel)` (optional)
 // returns the preview fields for that channel ({ preview, pk?, tag? }). `refresh(conns)` after
 // opting in or out, or after the preview setting changed, tells connections that already said
@@ -141,9 +141,9 @@ export function createCapSharer({ current, preview = () => undefined }) {
   const told = new WeakMap() // conn → { channel, frame } (frame undefined: hello seen, nothing written)
 
   function tell(conn) {
-    const cap = current()
-    if (cap === undefined) return false
     const seen = told.get(conn)
+    const cap = current(seen?.channel)
+    if (cap === undefined) return false
     let fields
     try { fields = cap ? preview(seen?.channel) : undefined } catch {}
     const frame = createPushCapFrame(cap, fields)

@@ -12,8 +12,7 @@ import { createSodiumPreviewCrypto, previewPayloadFor } from './push-preview.js'
 
 const previewCrypto = createSodiumPreviewCrypto(sodium, { alloc: n => Buffer.alloc(n) })
 
-// Preview relay. One constant; switch here for the production relay.
-export const PUSH_RELAY_URL = 'https://0x0-notification-preview.tiidatech.workers.dev'
+export const PUSH_RELAY_URL = 'https://push.0x0.contact'
 
 export function pushSendingEnabled(env = process.env) {
   return String(env.ZX0_PUSH ?? '').toLowerCase() === 'on'

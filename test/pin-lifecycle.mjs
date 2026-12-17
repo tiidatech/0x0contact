@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { DURATION_RE, parseExpiry } from '../src/core/expiry.js'
+import { combineStates } from '../src/core/network-check.js'
 import * as uri from '../src/core/uri.js'
 import * as legacyAck from '../src/core/legacy-ack.js'
 import * as pushCap from '../src/core/push-cap.js'
@@ -331,6 +332,7 @@ const stubs = {
     createSwarm: () => new FakeSwarm(),
     openChannel: (topic, onConnection) => { const swarm = new FakeSwarm(); swarm.on('connection', onConnection); return swarm }
   },
+  '../core/network-check.js': { combineStates },
   '../core/channel.js': { channelSecret },
   '../core/message.js': { createMessage, createFileMessage, createPinMigrate, parseMessage },
   '../core/pin.js': { generatePin },

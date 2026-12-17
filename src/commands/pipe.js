@@ -7,6 +7,7 @@ import { createInterface } from 'readline'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage, parseMessage } from '../core/message.js'
+import { NO_UDP_TEXT } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import { scheduleAt } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
@@ -117,6 +118,10 @@ export async function cmdPipe(theirNumber, pin) {
       activeConn = null
       emit({ type: 'disconnected', peer: theirNumber })
     })
+  })
+
+  swarm.network.settled.then((state) => {
+    if (state === 'no_reply' && !channelStopped) emit({ type: 'error', code: 'NO_UDP', message: NO_UDP_TEXT })
   })
 
   // stdin からコマンドを受け取る

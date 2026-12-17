@@ -3,6 +3,7 @@ import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { resolveRequesterRef } from '../core/contact-ref.js'
+import { NO_UDP_LINES } from '../core/network-check.js'
 import { createMessage, createPinMigrate } from '../core/message.js'
 import { generatePin } from '../core/pin.js'
 import * as identityStore from '../storage/identity.js'
@@ -78,7 +79,8 @@ export async function cmdApprove(shortKey, message) {
   setTimeout(async () => {
     if (!approved) {
       spinner.stop()
-      console.log(chalk.gray('// peer offline. try again when they come online.'))
+      if (swarm.network.state() === 'no_reply') for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+      else console.log(chalk.gray('// peer offline. try again when they come online.'))
       await swarm.destroy()
       process.exit(0)
     }

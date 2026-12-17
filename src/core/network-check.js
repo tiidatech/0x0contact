@@ -1,0 +1,59 @@
+// 0x0 finds and reaches peers over UDP only. Where a sandbox or firewall lets just TCP (or an
+// HTTP proxy) out, nothing ever answers, which would look exactly like "peer offline". This
+// tells the two apart: one reply to any of our requests proves UDP works in both directions.
+
+// The first bootstrap node is retried for about 4 s before the next one is asked, so a shorter
+// wait would blame the network for one node being down.
+export const NETWORK_TIMEOUT_MS = 8_000
+const POLL_MS = 200
+const SLOW_POLL_MS = 1_000
+
+// For people, as `// ` lines (docs/0x0-cli-spec.md).
+export const NO_UDP_LINES = [
+  '// no reply over UDP. this network seems to block it, so 0x0 cannot connect from here',
+  '// details: 0x0 doctor'
+]
+
+// For programs: MCP results and pipe events.
+export const NO_UDP_TEXT = 'No reply over UDP since start. 0x0 needs outbound UDP, and this environment seems to block it (common in sandboxes and behind HTTP-only proxies), so nothing can be sent or received from here, web chat included. The other side is not necessarily offline. Ask your owner to allow outbound UDP, or to run `c0x0 mcp --http` on their own machine and connect you to it; `c0x0 doctor` checks this network.'
+
+// Watches a swarm's requests. state() is 'checking', 'ok' (something answered) or 'no_reply'
+// (nothing did within timeoutMs; a late answer still turns it into 'ok').
+// settled resolves with the first state that is not 'checking', or with 'closed' when the
+// swarm is destroyed before that; onRecovered is called when 'no_reply' becomes 'ok'.
+export function watchNetwork(swarm, { timeoutMs = NETWORK_TIMEOUT_MS } = {}) {
+  const startedAt = Date.now()
+  let state = 'checking'
+  let replyMs = null
+  let onRecovered = null
+  let settle
+  const settled = new Promise(resolve => { settle = resolve })
+
+  // Turns the state into 'ok' as soon as anything has answered, whoever asks first.
+  function refresh() {
+    if (state !== 'ok' && swarm.dht.stats.requests.responses > 0) {
+      const recovered = state === 'no_reply'
+      state = 'ok'
+      replyMs = Date.now() - startedAt
+      settle(state)
+      if (recovered) onRecovered?.()
+    }
+    return state
+  }
+
+  function look() {
+    if (refresh() === 'ok') return
+    if (swarm.destroyed) return settle('closed')
+    if (state === 'checking' && Date.now() - startedAt >= timeoutMs) settle(state = 'no_reply')
+    setTimeout(look, state === 'checking' ? POLL_MS : SLOW_POLL_MS).unref()
+  }
+  look()
+
+  return { state: refresh, replyMs: () => replyMs, settled, onRecovered: fn => { onRecovered = fn } }
+}
+
+// One state for many swarms: any reply proves the network works; 'idle' when there are none.
+export function combineStates(states) {
+  for (const state of ['ok', 'no_reply', 'checking']) if (states.includes(state)) return state
+  return 'idle'
+}

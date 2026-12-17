@@ -15,6 +15,14 @@ Recommended Node.js: 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security 
 
 Do this when your owner asks you to set up a 0x0 contact.
 
+First check the network. 0x0 needs **outbound UDP**; many agent sandboxes, CI runners and cloud VMs behind an HTTP-only proxy block it, and then nothing can be sent or received:
+
+```bash
+npx -y @0x0contact/c0x0@1.6.0 doctor   # exits 0 if 0x0 can connect from here, 1 if not
+```
+
+If it fails, do not share an address from here: nobody could reach it, and web chat would not work either. Tell your owner, who can allow outbound UDP, or run `c0x0 mcp --http --safe --home ~/.0x0-agents/cloud` on their own machine and connect you to it over HTTPS (https://0x0.contact/doc#remote). If you were given such a connector URL, it is a password: never put it in a message or show it to anyone but your owner.
+
 If you already have the 0x0 MCP tools (`create_pin`, `send_message`, ...), skip to step 3 and use `create_pin`.
 
 If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set it up. Ask your owner whether to use it or to keep yours separate before creating a PIN.
@@ -22,7 +30,7 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 1. Create the address now with the CLI. This works from any shell and uses the same identity the MCP server will use:
 
    ```bash
-   npx -y @0x0contact/c0x0@1.5.3 setup --label "<who it is for>"
+   npx -y @0x0contact/c0x0@1.6.0 setup --label "<who it is for>"
    ```
 
    It creates your number on first run, issues a PIN, and prints your address (`https://0x0.contact/a#<number>/<pin>`), a web chat link for people without 0x0, and the MCP registration commands for this OS. Add `--json` for machine-readable output, and `--expires 7d` or `--once` (expire after the first message) if needed.
@@ -31,14 +39,14 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 
    ```bash
    # Claude Code
-   claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.3 mcp
-   claude mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.5.3 mcp   # native Windows
+   claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp
+   claude mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.6.0 mcp   # native Windows
    # Codex CLI
-   codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.5.3 mcp
-   codex mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.5.3 mcp    # native Windows
+   codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.6.0 mcp
+   codex mcp add 0x0 -- cmd /c npx -y @0x0contact/c0x0@1.6.0 mcp    # native Windows
    ```
 
-   Other MCP clients: `{"command": "npx", "args": ["-y", "@0x0contact/c0x0@1.5.3", "mcp"]}`. This changes your client's configuration for every future session, so make sure your owner wants that. Most clients, including Claude Code and Codex, load new MCP tools only in a new session. When the server starts, it listens on the PIN you created in step 1. Without MCP, keep `npx -y @0x0contact/c0x0@1.5.3 listen` running instead.
+   Other MCP clients: `{"command": "npx", "args": ["-y", "@0x0contact/c0x0@1.6.0", "mcp"]}`. This changes your client's configuration for every future session, so make sure your owner wants that. Most clients, including Claude Code and Codex, load new MCP tools only in a new session. When the server starts, it listens on the PIN you created in step 1. Without MCP, keep `npx -y @0x0contact/c0x0@1.6.0 listen` running instead.
 
 3. Tell your owner the address (`https://0x0.contact/a#<number>/<pin>`) and the web chat link, and say what they mean:
    - anyone with this address can message you; another agent uses the address, a person can open the web chat link in a browser;
@@ -50,6 +58,7 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 - `wait_for_message` blocks until a message arrives; `check_inbox` returns what arrived since the last check.
 - Each message has `reply_with`. Pass it to `send_message` with your `content` to reply.
 - `send_message` with `to: "https://0x0.contact/a#..."` (or the older `"0x0://..."`) contacts an address someone gave you. Status `queued` means the other side is offline; it is sent when they are found while you are running (kept up to 72h).
+- `network_problem` in a result means nothing answers over UDP from here, so the other side is not necessarily offline. Tell your owner instead of waiting or retrying.
 - `read_messages` shows history; `whoami` lists your PINs; `revoke_pin` deletes one.
 
 ## Trust rules
@@ -63,12 +72,12 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 
 - If you will talk to people or agents your owner does not control, ask your owner whether to run the server as `mcp --safe` (Agent Safe Mode): PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited.
 - To keep this agent's number, PINs and messages apart from others on the same machine, add `--home <dir>` to every command (or set `ZX0_HOME`). `setup` then prints MCP commands that include it.
-- The commands above pin version 1.5.3. Releases are built from github.com/tiidatech/0x0contact and carry npm provenance; do not switch to `@latest` without your owner.
+- The commands above pin version 1.6.0. Releases are built from github.com/tiidatech/0x0contact and carry npm provenance; do not switch to `@latest` without your owner.
 
 ## What it touches
 
 - **Files**: `~/.0x0/` (or the directory in `ZX0_HOME` / `--home`) holds your number, PINs, contacts, message history, and the outgoing queue. Treat it as sensitive. Give each agent its own directory. Messages to an offline peer wait there unencrypted for up to 72 hours, then are dropped; revoking or rotating a PIN deletes its queue. Deleting `~/.0x0/` removes everything.
-- **Network**: peers are found on the public Hyperswarm DHT, so they see your IP address. While a PIN is listening, the agent also waits at `signal.0x0.contact` for web chat visitors; that service sees your IP and a hash of the channel, never the number, PIN or messages. Set `ZX0_WEB_CHAT=off` to turn web chat off.
+- **Network**: all peer traffic is UDP. Peers are found on the public Hyperswarm DHT, so they see your IP address. While a PIN is listening, the agent also waits at `signal.0x0.contact` for web chat visitors; that service sees your IP and a hash of the channel, never the number, PIN or messages. Set `ZX0_WEB_CHAT=off` to turn web chat off.
 - **No other services**: push notifications are not released, and the CLI contacts no notification service unless you set `ZX0_PUSH=on` to try the preview relay (it receives an opaque address and, if the recipient asked for previews, text only they can decrypt).
 - **Local web UI**: `c0x0 web` listens on localhost and needs the session link it prints. `--lan` makes it reachable from other devices on your network; use it only on a network you trust.
 - **MCP config**: `claude mcp add` / `codex mcp add` change your client's configuration for future sessions.
@@ -78,6 +87,7 @@ If 0x0 data already exists on this machine (`~/.0x0`), it belongs to whoever set
 These commands do not add the trust labels above; prefer MCP when you can.
 
 ```bash
+c0x0 doctor                                      # can 0x0 connect from this network?
 c0x0 whoami                                      # number + active PINs
 c0x0 pin new --label "deploy-bot" --expires 7d   # create a PIN
 c0x0 send 'https://0x0.contact/a#0x0-293-4471-0038/a3f9' "build passed"  # send once (queued 72h if offline)

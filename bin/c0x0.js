@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { program } from 'commander'
+import { InvalidArgumentError, program } from 'commander'
 import { createRequire } from 'node:module'
 import { applySafeModeEnv, SAFE_SUMMARY } from '../src/core/safe-mode.js'
 
@@ -142,6 +142,12 @@ program
   .option('-p, --pin <pin>', 'listen on a specific PIN only')
   .action((opts) => listen(opts))
 
+program
+  .command('doctor')
+  .description('check whether this network lets 0x0 connect (it needs outbound UDP)')
+  .option('--json', 'machine-readable output')
+  .action(cmd('doctor', 'cmdDoctor'))
+
 const pipe = cmd('pipe', 'cmdPipe')
 program
   .command('pipe <address-or-number> [pin]')
@@ -162,10 +168,19 @@ program
   .option('--json', 'machine-readable output')
   .action((opts) => setup(opts))
 
+function parsePort(value) {
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new InvalidArgumentError('expected a port number.')
+  return port
+}
+
 program
   .command('mcp')
-  .description('run as an MCP server over stdio (any MCP client)')
+  .description('run as an MCP server over stdio (any MCP client), or over HTTP for an AI that runs elsewhere')
   .option('--safe', `Agent Safe Mode: ${SAFE_SUMMARY}`)
+  .option('--http [port]', 'serve an AI that runs elsewhere (cloud, sandbox) from this machine; default port 8790', parsePort)
+  .option('--url <https-url>', 'with --http: the public HTTPS address in front of it, to print the full connector URL')
+  .option('--new-token', 'with --http: replace the password in the connector URL')
   .action(cmd('mcp', 'cmdMcp'))
 
 const web = cmd('web', 'cmdWeb')

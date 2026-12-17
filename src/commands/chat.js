@@ -4,6 +4,7 @@ import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage, parseMessage } from '../core/message.js'
+import { NO_UDP_LINES } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import { generatePin } from '../core/pin.js'
 import { scheduleAt } from '../core/expiry.js'
@@ -141,6 +142,14 @@ export async function cmdChat(theirNumber, pin) {
       if (!rl) rl = startRepl()
     }
   }, 3000)
+
+  // By then the prompt is open (3 s): clear its line, say why nobody answers, and draw it again.
+  swarm.network.settled.then((state) => {
+    if (state !== 'no_reply' || activeConn || channelStopped) return
+    if (rl) process.stdout.write('\r\x1b[K')
+    for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+    if (rl) rl.prompt(true)
+  })
 
   function printHeader(p) {
     console.log()

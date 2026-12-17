@@ -3,6 +3,7 @@ import ora from 'ora'
 import { createSwarm } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage } from '../core/message.js'
+import { NO_UDP_LINES } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import * as identityStore from '../storage/identity.js'
 import * as queueStore from '../storage/queue.js'
@@ -83,7 +84,12 @@ export async function cmdSend(theirNumber, pin, content) {
     if (!connected && !refused) {
       spinner.stop()
       queueStore.append({ type: 'contact', theirNumber, pin, content })
-      console.log(chalk.gray('// peer offline. queued for delivery (TTL: 72h)'))
+      if (swarm.network.state() === 'no_reply') {
+        for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+        console.log(chalk.gray('// queued for delivery (TTL: 72h)'))
+      } else {
+        console.log(chalk.gray('// peer offline. queued for delivery (TTL: 72h)'))
+      }
       console.log(chalk.gray('// 0x0 queue  — to see pending messages'))
       await swarm.destroy()
       process.exit(0)

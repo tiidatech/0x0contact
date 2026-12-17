@@ -2,13 +2,23 @@ import crypto from 'crypto'
 import Hyperswarm from 'hyperswarm'
 import * as peerSecret from '../storage/peer-secret.js'
 import { startWebHost } from './webrtc-host.js'
+import { watchNetwork } from './network-check.js'
 
 // One swarm per channel, with a key derived from this device's secret and the
 // channel topic: stable across restarts (so peers can pin it) but different on
 // every channel (so PINs cannot be linked to each other).
 export function createSwarm(topic) {
   const seed = crypto.createHmac('sha256', peerSecret.load()).update(topic).digest()
-  return new Hyperswarm({ seed, ...testBootstrap() })
+  const swarm = new Hyperswarm({ seed, ...testBootstrap() })
+  swarm.network = watchNetwork(swarm)
+  return swarm
+}
+
+// A swarm with a throwaway key that joins nothing, to see whether the network answers (doctor).
+export function createProbe() {
+  const swarm = new Hyperswarm(testBootstrap())
+  swarm.network = watchNetwork(swarm)
+  return swarm
 }
 
 // Tests only: ZX0_TEST_BOOTSTRAP=host:port[,host:port] points the DHT at a local testnet

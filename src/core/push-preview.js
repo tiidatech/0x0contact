@@ -5,9 +5,10 @@
 // (createSodiumPreviewCrypto) so Bare, Node and tests share one implementation.
 //
 // The receiver gives each peer, inside its push-cap frame, a preview public key `pk` (X25519,
-// one per device, generated on the device; the private key never leaves the phone's
+// one per chat, derived on the device; the private key never leaves the phone's app and
 // notification extension) and a random per-channel `tag`. The sender seals
-//   { v: 1, tag, text? }            (text: the newest waiting message, <= 100 characters)
+//   { v: 1, tag, text?, p }         (text: the newest waiting message, <= 100 characters;
+//                                    p: spaces, so the length says little about the text)
 // to `pk`, and the relay forwards the result verbatim as `payload`:
 //   payload = base64url( eph_pk[32] || nonce[12] || ciphertext || poly1305_tag[16] )
 //   shared  = X25519(eph_sk, pk)
@@ -21,6 +22,8 @@ export const PREVIEW_INFO = '0x0-push-preview-v1'
 export const PREVIEW_MODES = Object.freeze(['full', 'name', 'none'])
 export const PREVIEW_TEXT_MAX = 100
 export const PREVIEW_PAYLOAD_MAX = 1024
+// Plaintext sizes in bytes: the largest still fits PREVIEW_PAYLOAD_MAX once sealed (60 bytes more).
+export const PREVIEW_PAD = Object.freeze([256, 700])
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
 const KEY_RE = /^[A-Za-z0-9_-]{43}$/
@@ -223,6 +226,14 @@ export function previewPlaintext ({ mode, tag, text }) {
   return JSON.stringify(body)
 }
 
+/** Pad the JSON to one of PREVIEW_PAD bytes with a `p` field older receivers ignore. */
+export function padPreview (plaintext) {
+  if (typeof plaintext !== 'string') return plaintext
+  const size = utf8(plaintext).length + 7 // ,"p":""
+  const target = PREVIEW_PAD.find(n => n >= size)
+  return target ? `${plaintext.slice(0, -1)},"p":"${' '.repeat(target - size)}"}` : plaintext
+}
+
 // ---------------------------------------------------------------------------
 // Seal / open
 
@@ -268,6 +279,7 @@ export function openPreview (crypto, secretKey, payload) {
     const body = JSON.parse(text)
     if (body?.v !== PREVIEW_VERSION || !isPreviewTag(body.tag)) return null
     if (body.text !== undefined && typeof body.text !== 'string') return null
+    delete body.p
     return body
   } catch {
     return null
@@ -281,8 +293,8 @@ export function openPreview (crypto, secretKey, payload) {
 export function previewPayloadFor (crypto, entry, text) {
   if (!entry || (entry.preview !== 'full' && entry.preview !== 'name')) return null
   if (!isPreviewKey(entry.pk) || !isPreviewTag(entry.tag)) return null
-  const full = sealPreview(crypto, entry.pk, previewPlaintext({ mode: entry.preview, tag: entry.tag, text }))
+  const full = sealPreview(crypto, entry.pk, padPreview(previewPlaintext({ mode: entry.preview, tag: entry.tag, text })))
   if (full) return full
   // Never exceed the relay's bound: fall back to the name only.
-  return sealPreview(crypto, entry.pk, previewPlaintext({ mode: 'name', tag: entry.tag }))
+  return sealPreview(crypto, entry.pk, padPreview(previewPlaintext({ mode: 'name', tag: entry.tag })))
 }

@@ -1,6 +1,7 @@
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { createSwarm, openChannel } from '../core/swarm.js'
+import { combineStates } from '../core/network-check.js'
 import { channelSecret } from '../core/channel.js'
 import { createMessage, createFileMessage, createPinMigrate, parseMessage } from '../core/message.js'
 import { createAckSender, createHello, isFrameId, receiveFrame, safeWrite } from '../core/legacy-ack.js'
@@ -1094,7 +1095,13 @@ export function createApiHandler(ws) {
     return !!connections.get(pinId)?.conn || (lobbyConnections.get(pinId)?.conns.size ?? 0) > 0
   }
 
+  // 'ok', 'checking', 'no_reply' (UDP seems blocked) or 'idle' (nothing joined yet).
+  function networkState() {
+    const entries = [...connections.values(), ...lobbyConnections.values(), ...contactConnections.values()]
+    return combineStates(entries.map(entry => entry.swarm?.network?.state()).filter(Boolean))
+  }
+
   // In-process callers (the MCP server) drive the same engine without a WebSocket.
-  return { dispatch, shutdown, listen, listenAll, announced, isConnected, connectedPeer, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
+  return { dispatch, shutdown, listen, listenAll, announced, networkState, isConnected, connectedPeer, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
 }
 

@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import { openChannel } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { parseMessage } from '../core/message.js'
+import { NO_UDP_LINES } from '../core/network-check.js'
 import { admitPeer } from '../core/peer-gate.js'
 import { scheduleAt } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
@@ -30,6 +31,7 @@ export async function cmdListen({ pin: pinFilter } = {}) {
   console.log()
 
   const stopPinListeners = []
+  let network = null // every PIN is on the same network, so the first one speaks for all
 
   for (const pin of pins) {
     const topic = channelSecret(identity.number, pin.value)
@@ -108,7 +110,13 @@ export async function cmdListen({ pin: pinFilter } = {}) {
     }
     swarm = openChannel(topic, onConnection)
     swarm.join(topic, { server: true, client: true })
+    network ??= swarm.network
   }
+
+  network.onRecovered(() => console.log(chalk.gray('// network reached. listening')))
+  network.settled.then((state) => {
+    if (state === 'no_reply') for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+  })
 
   process.on('SIGINT', async () => {
     console.log()
