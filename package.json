@@ -1,0 +1,16 @@
+{
+  "name": "0x0-public-relay-test",
+  "version": "0.0.1",
+  "description": "Checks whether 0x0 could work from here over public Nostr relays. An experiment, not 0x0 itself.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "0x0-public-relay-test": "test.mjs" },
+  "files": ["*.mjs", "proxy.cjs", "README.md"],
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@hyperswarm/secret-stream": "6.9.1",
+    "@noble/curves": "2.5.0",
+    "streamx": "2.28.1",
+    "ws": "8.23.3"
+  }
+}
