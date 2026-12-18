@@ -287,6 +287,7 @@ export class PublicSwarm extends EventEmitter {
     this.pipes.add(pipe)
     pipe.stream.once('close', () => this.pipes.delete(pipe))
     const noise = new NoiseSecretStream(initiator, pipe.stream, { keyPair: this.keyPair })
+    noise.viaPublicRelays = true // for ZX0_DEBUG (peer-gate.js)
     noise.on('error', () => {})
     this.conns.add(noise)
     noise.on('close', () => { this.conns.delete(noise); pipe.stream.destroy() })

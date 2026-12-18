@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.9.0
+npm install -g @0x0contact/c0x0@1.9.1
 ```
 
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
@@ -42,21 +42,21 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.9.0 mcp
+npx -y @0x0contact/c0x0@1.9.1 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.0 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.0 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.1 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.1 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.0", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.1", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.0", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.1", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -65,7 +65,7 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.0 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.1 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -175,6 +175,8 @@ For a long-lived channel, `c0x0 pipe <address>` (or `c0x0 pipe <number> <pin>`) 
 {"type": "error", "code": "NO_UDP", "message": "No reply over UDP since start. ..."}
 ```
 
+`message`, `file` and `connected` carry `claimed_name` when the other side set a name (`c0x0 name`); nothing checks it. Messages that were queued for this address go out when it connects, each as `{"type": "sent", ..., "queued": true}`.
+
 ```python
 import subprocess, json
 
@@ -223,7 +225,10 @@ c0x0 pin revoke a3f9
 c0x0 init          # generate your number
 c0x0 whoami        # show your number
 c0x0 renew         # new number; revokes all PINs (asks first; --yes to skip)
+c0x0 name "<name>" # the name people you talk to see (--clear to remove)
 ```
+
+A new number (`renew`, or `init` in a new data directory) is a new identity: people who had your old address keep it as a separate contact, and nothing links the two. Give them your new address and ask them to remove the old contact (`c0x0 contact remove <id>`; in the app, remove it in the chat's details). The same name on both does not prove anything: names are chosen freely.
 
 ### local identity migration
 
@@ -256,8 +261,13 @@ c0x0 inbox                            # view all inboxes
 c0x0 read <pin>                       # read messages for a PIN
 c0x0 listen                           # wait for incoming messages
 c0x0 queue                            # show offline message queue
+c0x0 queue --send                     # try to send what is queued now
 c0x0 doctor                           # check that this network lets 0x0 connect
 ```
+
+Queued messages go out the next time 0x0 reaches that contact: with `c0x0 send` or `c0x0 chat` to the same address, `c0x0 queue --send`, or while `c0x0 mcp` or `0x0 web` runs. Nothing sends them while no 0x0 is running.
+
+`ZX0_DEBUG=on` prints one line per device that connects (on stderr): whether it came directly or over public relays, whether it proved the PIN, and whether it was let in or waits for your decision. It shows short hashes only, never numbers or PINs.
 
 ### requests (public PIN)
 

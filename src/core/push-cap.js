@@ -193,12 +193,17 @@ export function createNotifyScheduler({
   now = () => Date.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = t => clearTimeout(t),
+  // Shared with other processes (push-woken.js): when a channel was last woken, and recording it.
+  lastSent = () => null,
+  recordSent = () => {},
 }) {
   const channels = new Map() // channel → { timer, fresh, lastAt }
 
   function state(channel) {
     let s = channels.get(channel)
     if (!s) { s = { timer: null, fresh: false, lastAt: null }; channels.set(channel, s) }
+    const shared = lastSent(channel)
+    if (Number.isFinite(shared) && (s.lastAt === null || shared > s.lastAt)) s.lastAt = shared
     return s
   }
 
@@ -220,7 +225,7 @@ export function createNotifyScheduler({
     if (wait > 0) { arm(channel, s, wait); return }
     s.fresh = false
     s.lastAt = now()
-    try { send(cap, channel) } catch {}
+    try { if (send(cap, channel) !== false) recordSent(channel, s.lastAt) } catch {}
   }
 
   return {

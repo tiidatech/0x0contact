@@ -1,133 +1,192 @@
+import { EventEmitter } from 'events'
 import chalk from 'chalk'
 import ora from 'ora'
-import { createSwarm, keepLooking } from '../core/swarm.js'
-import { channelSecret } from '../core/channel.js'
-import { pinProof } from '../core/pin-proof.js'
-import { createMessage } from '../core/message.js'
+import { createApiHandler } from '../web/api.js'
+import { STRONG_PIN } from '../core/pin-proof.js'
 import { publicRelays } from '../core/relay-setting.js'
-import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
+import { NO_UDP_LINES, SHORT_PIN_LINES } from '../core/network-check.js'
+import { PEER_REFUSED } from '../core/peer-gate.js'
+import { PUSH_CAP } from '../core/push-cap.js'
+import { pushSendingEnabled } from '../core/push-notify.js'
 import * as identityStore from '../storage/identity.js'
 import * as queueStore from '../storage/queue.js'
-import * as contactsStore from '../storage/contacts.js'
 import * as pushCaps from '../storage/push-caps.js'
-import { PUSH_CAP } from '../core/push-cap.js'
-import { pushSendingEnabled, sendNotify } from '../core/push-notify.js'
-import { openChatHistory } from './chat-history.js'
+
+// `send` and `queue --send` drive the same engine as `0x0 web` and `c0x0 mcp` (src/web/api.js),
+// in this process and only for the contact they send to: it never listens on our own PINs. So
+// the other side gets our name (ADR 0017), we keep the way they gave us to wake their phone
+// (ADR 0011), older queued messages to them go out too, and delivery is confirmed (ADR 0010).
 
 // How long to look for the peer before the message is queued. Public relays take longer: a phone
 // that just came to the front answered after 13 s, and behind a slow proxy a relay takes up to 20 s.
-const TTL = publicRelays() ? 45_000 : 10_000
-const FLUSH_TIMEOUT = 3_000
-// After a notify (docs/adr/0011), wait at least this long: the phone has to be opened first.
-const WOKEN_TTL = 45_000
+export const TTL = publicRelays() ? 45_000 : 10_000
+// After a wake-up (docs/adr/0011), wait at least this long: the phone has to be opened first.
+export const WOKEN_TTL = 45_000
+// Once connected, how long to wait for their receipt (an older 0x0 sends none: 3 s, legacy-ack.js).
+export const RECEIPT_MS = 10_000
+const MAX_CONTENT_CHARS = 65_536 // as the engine takes (api.js validateContent)
+// After another device answered, how long the known one may still do so (as peer-gate.js).
+const REFUSED_GRACE_MS = 10_000
+// Let the last frames (their name, their wake-up capability) arrive before closing.
+const LINGER_MS = 500
+const TICK_MS = 200
 
-// The notification capability a contact at this address gave me while connected, or null.
-// Only someone I talked to before can be woken: a first message wakes nobody.
-function pushCapFor(theirNumber, pin) {
-  if (!pushSendingEnabled()) return null
-  const contact = contactsStore.loadAll().find(c => c.theirNumber === theirNumber && c.theirPin === pin)
-  const channel = contact ? `contact:${contact.id}` : null
-  return channel && pushCaps.get(channel) ? { cap: pushCaps.get(channel), entry: pushCaps.entry(channel) } : null
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const gray = line => console.log(chalk.gray(line))
+
+// The engine speaks over a WebSocket; this stands in for one inside the process (as in mcp/server.js).
+class LocalChannel extends EventEmitter {
+  OPEN = 1
+  readyState = 0
+  send(raw) { this.emit('event', JSON.parse(raw)) }
+}
+
+// The engine, with its events on `channel`. Opened after creation, so it builds no UI snapshot.
+export function openEngine() {
+  const channel = new LocalChannel()
+  const engine = createApiHandler(channel)
+  channel.readyState = channel.OPEN
+  return { engine, channel }
+}
+
+export function loadIdentityOrExit() {
+  const identity = identityStore.load()
+  if (!identity) {
+    gray('// not initialized. run: 0x0 init')
+    process.exit(1)
+  }
+  return identity
+}
+
+// Why nothing was found, for an address with this PIN: the network, else the other side.
+export function nothingFoundLines(engine, pin) {
+  if (engine.networkState() === 'no_reply') {
+    return [...(pin.length < STRONG_PIN && publicRelays() ? SHORT_PIN_LINES : NO_UDP_LINES)]
+  }
+  return publicRelays()
+    ? ['// nothing found. they may be offline, or not have public relays on (both sides need ZX0_PUBLIC_RELAYS)']
+    : []
+}
+
+export async function close(engine, code) {
+  await engine.shutdown().catch(() => {})
+  process.exit(code)
 }
 
 export async function cmdSend(theirNumber, pin, content) {
-  const identity = identityStore.load()
-  if (!identity) {
-    console.log(chalk.gray('// not initialized. run: 0x0 init'))
+  loadIdentityOrExit()
+  const started = Date.now()
+  let deadline = started + TTL
+  const secondsLeft = () => Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+  const spinner = ora({ text: chalk.gray(`connecting to ${theirNumber}...`), color: 'white' }).start()
+  // A line above the spinner, which keeps going.
+  const say = line => {
+    spinner.clear()
+    gray(line)
+    spinner.render()
+  }
+
+  // Before anything is opened: an empty or too long message is not an address problem.
+  if (!content || String(content).length > MAX_CONTENT_CHARS) {
+    spinner.stop()
+    gray(!content ? '// not sent: the message is empty' : '// not sent: the message is longer than 65536 characters')
     process.exit(1)
   }
 
-  const spinner = ora({
-    text: chalk.gray(`connecting to ${theirNumber}...`),
-    color: 'white'
-  }).start()
-
-  const topic = channelSecret(theirNumber, pin)
-  const swarm = createSwarm(topic, pinProof(theirNumber, pin))
-  // Set on the first connection, so the offline timeout can no longer queue a
-  // copy of a message that is already on its way (and a second peer gets nothing).
-  let connected = false
-  let refused = false
-  // Another device than the known one answered (and got nothing). The message is neither sent
-  // nor queued, so the caller knows exactly what happened.
-  const admit = createPeerGate({
-    topic,
-    onRefused: async () => {
-      if (connected) return
-      connected = true
-      spinner.stop()
-      console.log(chalk.gray(`// not sent: ${PEER_REFUSED}`))
-      console.log(chalk.gray('// check with them, then allow it in: 0x0 web'))
-      await swarm.destroy()
-      process.exit(1)
-    }
-  })
-
-  keepLooking(swarm.join(topic, { server: false, client: true }), false, () => !connected)
-
-  swarm.on('connection', async (conn, peerInfo) => {
-    if (!admit(conn, peerInfo)) {
-      refused = true
-      return
-    }
-    if (connected) {
-      conn.destroy()
-      return
-    }
-    connected = true
+  const { engine, channel } = openEngine()
+  // Creates the contact if there is none (or reuses it) and starts looking for them.
+  const contact = await engine.dispatch({ cmd: 'chat.start', theirNumber, theirPin: pin })
+  if (!contact) {
     spinner.stop()
+    gray(`// not sent: ${theirNumber} / ${pin} is not an address`)
+    await close(engine, 1)
+  }
+  const target = { contactId: contact.id }
 
-    // streamx write() takes no callback; end() and wait for 'finish' so the
-    // message is flushed before the swarm is destroyed.
-    conn.end(createMessage(content))
-    await Promise.race([
-      new Promise((resolve) => conn.once('finish', resolve)),
-      new Promise((resolve) => setTimeout(resolve, FLUSH_TIMEOUT))
-    ])
-
-    openChatHistory(identity, theirNumber, pin).append({
-      from: identity.number,
-      content,
-      isMine: true
-    })
-
-    console.log(chalk.gray('[sent]'))
-    // データ送信後、接続が相手に届くのを少し待つ
-    await new Promise((r) => setTimeout(r, 500))
-    await swarm.destroy()
-    process.exit(0)
+  // Another device than the known one answered and got nothing. The known one may still answer.
+  let refusedTimer = null
+  channel.on('event', event => {
+    if (event.event === 'peer.waiting' && event.contactId === contact.id && !refusedTimer && !engine.isConnected(target)) {
+      refusedTimer = setTimeout(() => { refusedTimer = 'expired' }, REFUSED_GRACE_MS)
+    }
   })
 
-  // Not found after a few seconds: ask the relay to show a plain alert on the phone, once. The
-  // message itself only ever goes directly; it is queued below if the phone does not come in time.
-  let ttl = TTL
-  const push = pushCapFor(theirNumber, pin)
-  if (push) {
-    setTimeout(() => {
-      if (connected || refused) return
-      if (sendNotify(push.cap, { preview: push.entry, text: content })) ttl = Math.max(ttl, WOKEN_TTL)
-    }, PUSH_CAP.notifyDelayMs)
+  // Queued first; written (with older queued messages to them) as soon as they are connected.
+  const sent = await engine.dispatch({ cmd: 'contact.message.send', contactId: contact.id, content })
+  if (!sent || sent.status === 'untrusted') return notSent(sent?.localId)
+
+  // The engine wakes their phone 8 s after queueing if they are still not connected (push.notified).
+  const capChannel = `contact:${contact.id}`
+  const wakeAt = Date.now() + PUSH_CAP.notifyDelayMs + 100
+  let wakeChecked = false
+  // Told by the engine when it asked the relay to wake their phone.
+  let woke = false
+  let wokeSaid = false
+  channel.on('event', event => { if (event.event === 'push.notified' && event.channel === capChannel) woke = true })
+
+  let connectedOnce = false
+  while (true) {
+    const outcome = engine.deliveryOutcome(sent.localId)
+    if (outcome !== undefined) {
+      spinner.stop()
+      gray('[sent]')
+      await sleep(LINGER_MS)
+      return close(engine, 0)
+    }
+    // Another device answered and the known one did not come back. Unless ours already went out to
+    // the known one before (written, no receipt yet): then it is not taken back.
+    if (refusedTimer === 'expired' && !engine.isConnected(target) && engine.deliveryStatus(sent.localId) !== 'sent') return notSent(sent.localId)
+    if (engine.isConnected(target)) {
+      if (refusedTimer && refusedTimer !== 'expired') clearTimeout(refusedTimer)
+      refusedTimer = null
+      if (!connectedOnce) {
+        connectedOnce = true
+        deadline = Math.max(deadline, Date.now() + RECEIPT_MS)
+        spinner.text = chalk.gray(`sending to ${theirNumber}...`)
+      }
+    } else if (!connectedOnce) {
+      spinner.text = chalk.gray(`connecting to ${theirNumber}... queued in ${secondsLeft()} s`)
+    }
+    if (woke && !wokeSaid) {
+      wokeSaid = true
+      say('// woke their phone. waiting up to 45 s')
+      deadline = Math.max(deadline, started + WOKEN_TTL)
+    }
+    if (!wakeChecked && Date.now() >= wakeAt) {
+      wakeChecked = true
+      if (pushSendingEnabled() && !woke && !pushCaps.get(capChannel) && !engine.isConnected(target) && engine.deliveryOutcome(sent.localId) === undefined) {
+        say('// if they use the phone app: it has not given this machine a way to wake it yet. that comes the first time both are connected')
+      }
+    }
+    if (Date.now() >= deadline && !(refusedTimer && refusedTimer !== 'expired')) break
+    await sleep(TICK_MS)
   }
 
-  const giveUp = async () => {
-    if (!connected && !refused) {
-      spinner.stop()
-      queueStore.append({ type: 'contact', theirNumber, pin, content })
-      if (swarm.network.state() === 'no_reply') {
-        for (const line of swarm.network.lines) console.log(chalk.gray(line))
-        console.log(chalk.gray('// queued for delivery (TTL: 72h)'))
-      } else {
-        console.log(chalk.gray('// peer offline. queued for delivery (TTL: 72h)'))
-      }
-      console.log(chalk.gray('// 0x0 queue  — to see pending messages'))
-      await swarm.destroy()
-      process.exit(0)
-    }
+  spinner.stop()
+  if (engine.deliveryStatus(sent.localId) === 'sent') {
+    // Written, but no receipt in time: it stays queued, and they never store it twice.
+    gray('[sent]')
+    gray('// no receipt from them yet. it stays queued until they confirm it')
+    await sleep(LINGER_MS)
+    return close(engine, 0)
   }
-  const started = Date.now()
-  setTimeout(function check() {
-    const left = started + ttl - Date.now()
-    if (left > 0) setTimeout(check, left)
-    else giveUp()
-  }, TTL)
+  const network = nothingFoundLines(engine, pin)
+  if (engine.networkState() === 'no_reply') {
+    for (const line of network) gray(line)
+    gray('// queued for delivery (TTL: 72h)')
+  } else {
+    gray('// peer offline. queued for delivery (TTL: 72h)')
+    for (const line of network) gray(line)
+  }
+  gray('// 0x0 queue  — to see pending messages')
+  return close(engine, 0)
+
+  // Neither sent nor kept: whoever runs this knows exactly what happened.
+  async function notSent(localId) {
+    spinner.stop()
+    if (localId) queueStore.remove(localId)
+    gray(`// not sent: ${PEER_REFUSED}`)
+    gray('// check with them, then allow it in: 0x0 web')
+    return close(engine, 1)
+  }
 }

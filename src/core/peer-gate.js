@@ -1,4 +1,6 @@
+import crypto from 'crypto'
 import * as trustStore from '../storage/trust.js'
+import * as peerSecret from '../storage/peer-secret.js'
 
 const { CONSENT } = trustStore
 
@@ -22,6 +24,7 @@ export function admitPeer({ channelId, conn, peerInfo }) {
   if (key) {
     try {
       const { consent, keyChanged } = trustStore.check(channelId, key, CONSENT.allowed, { pin: conn.proven !== false })
+      debug(channelId, key, conn, consent)
       if (consent === CONSENT.allowed) {
         conn.sendProof?.()
         return { peer: { key, consent, keyChanged } }
@@ -35,6 +38,18 @@ export function admitPeer({ channelId, conn, peerInfo }) {
   }
   conn.destroy?.()
   return rejected ? { rejected } : {}
+}
+
+// ZX0_DEBUG=on: one line on stderr per device that connects, so a person can tell "not connected"
+// from "connected but waiting for a decision". The channel is shown as a tag keyed with this
+// machine's secret: a plain hash of the channel id would let anyone with the log and the number
+// search for a short PIN.
+function debug(channelId, key, conn, consent) {
+  if (!/^(on|1|true)$/i.test(process.env.ZX0_DEBUG || '')) return
+  const channel = crypto.createHmac('sha256', peerSecret.load()).update(`0x0-debug-v1:${channelId}`).digest('hex').slice(0, 8)
+  const via = conn.viaPublicRelays ? 'public relays' : 'direct'
+  const proof = conn.proven === true ? 'proved the PIN' : conn.proven === false ? 'did not prove the PIN' : 'no proof needed'
+  process.stderr.write(`// debug: channel ${channel}, device ${key.slice(0, 8)} via ${via}, ${proof}, ${consent === CONSENT.allowed ? 'let in' : consent === CONSENT.denied ? 'turned away (denied before)' : 'waiting for your decision'}\n`)
 }
 
 // For send, chat and pipe. Returns admit(conn, peerInfo): true for the known device. After

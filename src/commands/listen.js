@@ -3,6 +3,9 @@ import { openChannel } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { parseMessage } from '../core/message.js'
+import { createHello, safeWrite } from '../core/legacy-ack.js'
+import { parsePushCapFrame } from '../core/push-cap.js'
+import { deviceCode, parseNameFrame, writeName } from '../core/peer-name.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
 import { admitPeer } from '../core/peer-gate.js'
 import { scheduleAt } from '../core/expiry.js'
@@ -10,6 +13,10 @@ import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import * as messagesStore from '../storage/messages.js'
 import * as contactsStore from '../storage/contacts.js'
+import * as peerNames from '../storage/peer-names.js'
+import * as pushCaps from '../storage/push-caps.js'
+import { myName } from '../storage/profile.js'
+import { admitRequester, receiveMessage } from './chat.js'
 
 export async function cmdListen({ pin: pinFilter } = {}) {
   const identity = identityStore.load()
@@ -61,9 +68,12 @@ export async function cmdListen({ pin: pinFilter } = {}) {
         return
       }
       conn.on('error', () => {})
-      // A public PIN takes every requester, each in a thread of its own; any other PIN belongs
-      // to the first device that used it (ADR 0012).
-      if (pin.type !== 'lobby') {
+      // A public PIN takes every requester, each in a thread of its own with its own decision
+      // (one denied in `0x0 web` is closed here before anything is written or kept); any other
+      // PIN belongs to the first device that used it (ADR 0012).
+      if (pin.type === 'lobby') {
+        if (!admitRequester(topic, conn)) return
+      } else {
         const { peer, rejected } = admitPeer({ channelId: topic.toString('hex'), conn, peerInfo })
         if (rejected && !turnedAway.has(rejected)) {
           turnedAway.add(rejected)
@@ -72,8 +82,19 @@ export async function cmdListen({ pin: pinFilter } = {}) {
         if (!peer) return
       }
 
-      // 公開鍵で連絡先を自動識別・保存（送信者番号は不明なので 'unknown'）
       const pubKeyHex = conn.remotePublicKey?.toString('hex') ?? null
+      const isLobby = pin.type === 'lobby'
+      // The same chat keys as the web UI and MCP engine (src/web/api.js), so all of them share
+      // what a device said about itself: a direct PIN is one chat, a public PIN one per requester.
+      const channel = isLobby
+        ? (pubKeyHex ? `lobby:${pin.id}:${pin.valueHash}:${pubKeyHex.slice(0, 16)}` : null)
+        : `pin:${pin.id}:${pin.valueHash}`
+      // Once the device on the other side was let in: hello (delivery receipts, ADR 0010; a phone
+      // shares its capability in return, ADR 0011), then my name (ADR 0017).
+      safeWrite(conn, createHello())
+      writeName(conn, myName())
+
+      // 公開鍵で連絡先を自動識別・保存（送信者番号は不明なので 'unknown'）
       if (pubKeyHex) {
         let c = contactsStore.findByPublicKey(pubKeyHex)
         if (!c) {
@@ -90,21 +111,42 @@ export async function cmdListen({ pin: pinFilter } = {}) {
         }
         const msg = parseMessage(data)
         if (!msg) return
+        if (msg.type === 'name') {
+          if (channel) peerNames.apply(channel, pubKeyHex, parseNameFrame(msg))
+          return
+        }
+        // A phone's capability to be woken later (ADR 0011): direct PINs only, as in the engine.
+        if (msg.type === 'push-cap') {
+          if (!isLobby) pushCaps.apply(channel, parsePushCapFrame(msg))
+          return
+        }
         if (msg.type === 'message' && typeof msg.content !== 'string') return
         if (msg.type === 'file' && typeof msg.data !== 'string') return
         if (msg.type !== 'message' && msg.type !== 'file') return
 
-        const isLobby = pin.type === 'lobby'
-        messagesStore.append(pin.value, {
-          from: 'peer', content: msg.type === 'message' ? msg.content : undefined,
-          type: msg.type, filename: msg.filename, mimeType: msg.mimeType, isMine: false,
-          pubKeyHex: isLobby ? (pubKeyHex || null) : null
-        })
+        const store = () => {
+          messagesStore.append(pin.value, {
+            from: 'peer', content: msg.type === 'message' ? msg.content : undefined,
+            type: msg.type, filename: msg.filename, mimeType: msg.mimeType, isMine: false,
+            pubKeyHex: isLobby ? (pubKeyHex || null) : null
+          })
 
-        const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
-        const label = pin.label ? `[${pin.label}]` : `[${pin.value}]`
-        const display = msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`
-        console.log(chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(display))
+          const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+          // The name they gave themselves is never proof of who they are: shown next to the PIN
+          // and their device's code, never instead of them.
+          const name = channel && pubKeyHex ? peerNames.get(channel, pubKeyHex) : ''
+          const label = (pin.label ? `[${pin.label}]` : `[${pin.value}]`) +
+            (name ? ` ~${name} (${deviceCode(pubKeyHex)})` : '')
+          const display = msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`
+          console.log(chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(display))
+        }
+        // A message is ACKed once stored, and a resend of one already stored is only ACKed
+        // again (ADR 0010). Files are stored as they come, without a receipt (as in the engine).
+        if (msg.type === 'message') {
+          if (receiveMessage({ msg, conn, channel, store }) !== 'stored') return
+        } else {
+          store()
+        }
 
         if (pin.expiry === 'once') await stop({ revoke: true })
       })

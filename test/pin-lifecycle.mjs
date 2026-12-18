@@ -352,6 +352,7 @@ const stubs = {
   '../core/push-cap.js': pushCap,
   '../core/push-notify.js': { pushSendingEnabled: () => false, sendNotify: () => false },
   '../storage/push-caps.js': { get: () => null, apply: () => false, dropPrefix: () => {} },
+  '../storage/push-woken.js': { lastWoken: () => null, recordWoken: () => {}, forget: () => {} },
   '../core/peer-name.js': peerName,
   '../storage/peer-names.js': peerNames,
   '../storage/profile.js': { myName: () => profile.name }

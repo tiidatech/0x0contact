@@ -5,6 +5,9 @@ import { createSwarm, keepLooking } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { createMessage, parseMessage } from '../core/message.js'
+import { createAckSender, receiveFrame } from '../core/legacy-ack.js'
+import { parsePushCapFrame } from '../core/push-cap.js'
+import { deviceCode, parseNameFrame, writeName } from '../core/peer-name.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import { generatePin } from '../core/pin.js'
@@ -13,6 +16,11 @@ import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import * as contactsStore from '../storage/contacts.js'
 import * as queueStore from '../storage/queue.js'
+import * as peerNames from '../storage/peer-names.js'
+import * as pushCaps from '../storage/push-caps.js'
+import * as seenIds from '../storage/seen-legacy.js'
+import * as trustStore from '../storage/trust.js'
+import { myName } from '../storage/profile.js'
 import { openChatHistory } from './chat-history.js'
 
 export async function cmdChat(theirNumber, pin) {
@@ -31,12 +39,30 @@ export async function cmdChat(theirNumber, pin) {
   let channelStopped = false
   let expiryTimer = null
 
+  // What `c0x0 send` left for this contact while it was away goes out on connect and leaves the
+  // queue when they ACK it, or once written to an older peer that never says hello (ADR 0010, as
+  // the engine does). It is shown as sent then.
+  const sender = createAckSender({
+    pending: () => localPin ? [] : queueStore.loadAll().filter(i => i.type === 'contact' && i.theirNumber === theirNumber && i.pin === pin),
+    encode: item => createMessage(item.content, item.id),
+    delivered: (item) => {
+      queueStore.remove(item.id)
+      history.append({ from: identity.number, content: item.content, isMine: true, timestamp: item.timestamp, localId: item.id })
+      const time = new Date(item.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+      if (rl) process.stdout.write('\r\x1b[K')
+      console.log(chalk.gray(`[${time}]`) + chalk.gray(' you: ') + chalk.white(item.content))
+      if (rl) rl.prompt(true)
+    },
+    setTimer: unrefTimer
+  })
+
   async function stopChannel({ revoke = false } = {}) {
     if (channelStopped) return
     channelStopped = true
     expiryTimer?.cancel()
     expiryTimer = null
     activeConn = null
+    sender.close()
     if (revoke && localPin && pinsStore.isCurrentActive(localPin)) pinsStore.revoke(localPin.id)
     await swarm.destroy().catch(() => {})
   }
@@ -69,23 +95,33 @@ export async function cmdChat(theirNumber, pin) {
       conn.destroy?.()
       return
     }
-    if (!admit(conn, peerInfo)) return
+    // On my own public PIN each requester is a chat of its own, with its own decision.
+    if (!(localPin?.type === 'lobby' ? admitRequester(topic, conn) : admit(conn, peerInfo))) return
     if (activeConn) return // 既に接続済みなら無視
     activeConn = conn
 
     // 公開鍵で連絡先を自動識別・保存
     const pubKeyHex = conn.remotePublicKey?.toString('hex') ?? null
+    let c = null
     if (pubKeyHex) {
-      let c = contactsStore.findByPublicKey(pubKeyHex)
+      c = contactsStore.findByPublicKey(pubKeyHex)
       if (!c) {
         c = contactsStore.create({ theirNumber, theirPin: pin, peerPublicKey: pubKeyHex })
       } else if (!c.peerPublicKey) {
         contactsStore.updatePublicKey(c.id, pubKeyHex)
       }
     }
+    const channel = chatChannel(localPin, theirNumber, pin, c, pubKeyHex)
+    let shownName = channel && pubKeyHex ? peerNames.get(channel, pubKeyHex) : ''
+
+    // Once their device was let in: hello (delivery receipts; a phone shares its capability in
+    // return, ADR 0011), then my name (ADR 0017), then anything queued.
+    sender.attach(conn)
+    writeName(conn, myName())
 
     spinner.stop()
     printHeader(pin)
+    sender.flush(conn)
 
     conn.on('data', async (data) => {
       if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {
@@ -94,29 +130,57 @@ export async function cmdChat(theirNumber, pin) {
       }
       const msg = parseMessage(data)
       if (!msg) return
+      if (msg.type === 'hello') return sender.onHello(conn, msg)
+      if (msg.type === 'ack') return void sender.onAck(conn, msg)
+      if (msg.type === 'name') {
+        if (!channel || !pubKeyHex) return
+        peerNames.apply(channel, pubKeyHex, parseNameFrame(msg))
+        const name = peerNames.get(channel, pubKeyHex)
+        if (name === shownName) return
+        shownName = name
+        if (!name) return
+        // The name they gave themselves: nothing checks it, so it comes with their device's code.
+        if (rl) process.stdout.write('\r\x1b[K')
+        console.log(chalk.gray(`// ~${name} (${deviceCode(pubKeyHex)})`))
+        if (rl) rl.prompt(true)
+        return
+      }
+      // A phone's capability to be woken later (ADR 0011); `c0x0 send` finds it by the contact.
+      if (msg.type === 'push-cap') {
+        if (channel && !channel.startsWith('lobby:')) pushCaps.apply(channel, parsePushCapFrame(msg))
+        return
+      }
       if (msg.type === 'message' && typeof msg.content !== 'string') return
       if (msg.type === 'file' && typeof msg.data !== 'string') return
       if (msg.type !== 'message' && msg.type !== 'file') return
 
       const content = msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`
+      const store = () => {
+        const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+        // readline の入力行をクリアして上書き表示
+        if (rl) process.stdout.write('\r\x1b[K')
+        console.log(
+          chalk.gray(`[${time}]`) + ' ' +
+          chalk.hex('#888888')(theirNumber.slice(0, 16) + '…' + (shownName ? ` ~${shownName}` : '') + ': ') +
+          chalk.hex('#aaaaaa')(content)
+        )
 
-      const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
-      // readline の入力行をクリアして上書き表示
-      if (rl) process.stdout.write('\r\x1b[K')
-      console.log(
-        chalk.gray(`[${time}]`) + ' ' +
-        chalk.hex('#888888')(theirNumber.slice(0, 16) + '…: ') +
-        chalk.hex('#aaaaaa')(content)
-      )
-
-      history.append({
-        from: theirNumber,
-        content: msg.type === 'message' ? msg.content : undefined,
-        type: msg.type,
-        filename: msg.filename,
-        mimeType: msg.mimeType,
-        isMine: false
-      })
+        history.append({
+          from: theirNumber,
+          content: msg.type === 'message' ? msg.content : undefined,
+          type: msg.type,
+          filename: msg.filename,
+          mimeType: msg.mimeType,
+          isMine: false
+        })
+      }
+      // A message is ACKed once stored, and a resend of one already stored is only ACKed again.
+      // Files are stored as they come, without a receipt (as in the engine).
+      if (msg.type === 'message') {
+        if (receiveMessage({ msg, conn, channel, store }) !== 'stored') return
+      } else {
+        store()
+      }
 
       if (localPin?.expiry === 'once') {
         await stopChannel({ revoke: true })
@@ -126,6 +190,7 @@ export async function cmdChat(theirNumber, pin) {
     })
 
     conn.on('close', () => {
+      sender.detach(conn)
       console.log()
       console.log(chalk.gray('[peer disconnected]'))
       activeConn = null
@@ -262,4 +327,50 @@ export async function cmdChat(theirNumber, pin) {
         console.log(chalk.gray(`// unknown command: :${cmd}`))
     }
   }
+}
+
+// The chat a connection belongs to, keyed as in the web UI and MCP engine (src/web/api.js), so
+// they all share the names and capabilities devices send: one of my own PINs (a public one has a
+// chat per requester), else the saved contact with this address.
+export function chatChannel(localPin, theirNumber, pin, connContact, key) {
+  if (localPin) {
+    if (localPin.type !== 'lobby') return `pin:${localPin.id}:${localPin.valueHash}`
+    return key ? `lobby:${localPin.id}:${localPin.valueHash}:${key.slice(0, 16)}` : null
+  }
+  const contact = contactsStore.loadAll().find(x => x.theirNumber === theirNumber && x.theirPin === pin) ?? connContact
+  return contact ? `contact:${contact.id}` : null
+}
+
+// A requester on my own public PIN: its own channel (`<topic>:<key>`), unknown until the user
+// decides, as in the engine (src/web/api.js). False, and closed before anything is written to it
+// or read from it, when it was denied there (or the trust store cannot be read).
+export function admitRequester(topic, conn) {
+  conn.on('error', () => {})
+  const key = conn.remotePublicKey?.toString('hex')
+  let consent = null
+  if (key) {
+    try {
+      consent = trustStore.check(`${topic.toString('hex')}:${key}`, key, trustStore.CONSENT.unknown).consent
+    } catch {} // an unreadable trust store trusts nobody
+  }
+  if (!consent || consent === trustStore.CONSENT.denied) {
+    conn.destroy?.()
+    return false
+  }
+  conn.sendProof?.()
+  return true
+}
+
+// One incoming `message` frame, as the engine takes it (ADR 0010): stored, then ACKed by its id;
+// a resend of an id already stored on this chat is ACKed again and not stored twice. Without a
+// chat key nothing is remembered, so it is stored and ACKed. Returns receiveFrame's result.
+const NO_SEEN = { has: () => false, add() {} }
+export function receiveMessage({ msg, conn, channel, store }) {
+  return receiveFrame({ msg, conn, seen: channel ? seenIds : NO_SEEN, channel, store })
+}
+
+export function unrefTimer(fn, ms) {
+  const timer = setTimeout(fn, ms)
+  timer.unref?.()
+  return timer
 }

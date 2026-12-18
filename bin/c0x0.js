@@ -249,6 +249,7 @@ program
 program
   .command('queue')
   .description('show pending offline messages (TTL: 72h)')
+  .option('--send', 'try to send them now, then exit')
   .action(cmd('queue', 'cmdQueue'))
 
 program

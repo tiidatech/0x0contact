@@ -22,6 +22,7 @@ import * as contactsStore from '../storage/contacts.js'
 import * as queueStore from '../storage/queue.js'
 import * as seenIds from '../storage/seen-legacy.js'
 import * as pushCaps from '../storage/push-caps.js'
+import * as pushWoken from '../storage/push-woken.js'
 import { parseNameFrame, writeName } from '../core/peer-name.js'
 import * as peerNames from '../storage/peer-names.js'
 import { myName } from '../storage/profile.js'
@@ -55,6 +56,9 @@ function unrefTimer(fn, ms) {
 // the last one repeated, until the known device is connected.
 const LOOKUP_MS = [2000, 5000, 15_000, 30_000, 60_000, 120_000, 300_000]
 
+// A phone already woken for the messages waiting for it is not woken again for them for this long.
+const REWAKE_MS = 60 * 60_000
+
 export function createApiHandler(ws) {
   const connections = new Map()        // pinId → { swarm, conn }
   const lobbyConnections = new Map()   // pinId → { swarm, conns: Map<pubKeyHex, conn> }
@@ -76,9 +80,16 @@ export function createApiHandler(ws) {
     isConnected: channel => !!channelEntry(channel)?.conn,
     oldestPending: channel => oldestPending(channel),
     // The peer's preview fields and the newest waiting message, sealed to the peer's device.
-    send: (cap, channel) => sendNotify(cap, { preview: pushCaps.entry(channel), text: newestPendingText(channel) }),
+    send: (cap, channel) => {
+      const sent = sendNotify(cap, { preview: pushCaps.entry(channel), text: newestPendingText(channel) })
+      // For the one-shot commands (send, queue --send), which say that a phone was woken.
+      if (sent) sendEvent('push.notified', { channel })
+      return sent
+    },
     enabled: () => pushSendingEnabled(),
-    setTimer: unrefTimer
+    setTimer: unrefTimer,
+    lastSent: channel => pushWoken.lastWoken(channel),
+    recordSent: (channel, at) => pushWoken.recordWoken(channel, at)
   })
 
   // channel key ('pin:<id>:<valueHash>' or 'contact:<id>', as for seen ids) → connection entry
@@ -164,6 +175,7 @@ export function createApiHandler(ws) {
     seenIds.dropPrefix(`pin:${pinId}:${suffix}`)
     seenIds.dropPrefix(`lobby:${pinId}:${suffix}`)
     pushCaps.dropPrefix(`pin:${pinId}:${suffix}`)
+    pushWoken.forget(`pin:${pinId}:${suffix}`)
     peerNames.dropPrefix(`pin:${pinId}:${suffix}`)
     peerNames.dropPrefix(`lobby:${pinId}:${suffix}`)
     if (pinValueHash === null) {
@@ -186,6 +198,7 @@ export function createApiHandler(ws) {
     seenIds.dropPrefix('pin:')
     seenIds.dropPrefix('lobby:')
     pushCaps.dropPrefix('pin:')
+    pushWoken.forget('pin:')
     peerNames.dropPrefix('pin:')
     peerNames.dropPrefix('lobby:')
   }
@@ -499,6 +512,15 @@ export function createApiHandler(ws) {
         const cMsgs = messagesStore.listContact(contact.id)
         sendEvent('contact.messages.list', { contactId: contact.id, data: cMsgs })
         if (!contactConnections.has(contact.id)) await openContactConnection(contact)
+        // Messages already waiting for them (from an earlier run): their phone may be woken for them,
+        // unless it was woken for what waits within the last hour (by this or another 0x0 process).
+        const waitingSince = queueStore.loadAll()
+          .filter(i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin)
+          .reduce((latest, i) => Math.max(latest, i.timestamp || 0), 0)
+        const woken = pushWoken.lastWoken(contactSeenKey(contact.id))
+        if (waitingSince && !(woken !== null && woken >= waitingSince && Date.now() - woken < REWAKE_MS)) {
+          pushNotifier.queued(contactSeenKey(contact.id))
+        }
         return contact
       }
 
@@ -554,6 +576,7 @@ export function createApiHandler(ws) {
         if (typeof removeId === 'string') {
           seenIds.dropPrefix(contactSeenKey(removeId))
           pushCaps.apply(contactSeenKey(removeId), { cap: null })
+          pushWoken.forget(contactSeenKey(removeId))
           peerNames.dropPrefix(contactSeenKey(removeId))
           pushNotifier.forget(contactSeenKey(removeId))
         }
@@ -1027,6 +1050,7 @@ export function createApiHandler(ws) {
     try {
       if (contactId) {
         pushCaps.apply(contactSeenKey(contactId), { cap: null })
+        pushWoken.forget(contactSeenKey(contactId))
         await closeContactConnection(contactId)
         const contact = contactsStore.findById(contactId)
         if (contact && !contactConnections.has(contactId)) await openContactConnection(contact)
