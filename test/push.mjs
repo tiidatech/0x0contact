@@ -10,7 +10,9 @@
 import assert from 'assert'
 import fs from 'fs'
 import http from 'http'
+import os from 'os'
 import path from 'path'
+import { spawn, spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import Hyperswarm from 'hyperswarm'
 import createTestnet from 'hyperdht/testnet.js'
@@ -136,6 +138,9 @@ try {
   await test('sending is off unless ZX0_PUSH=on; relay URL from the environment', () => {
     assert.strictEqual(pushRelayUrl({}), PUSH_RELAY_URL)
     assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'http://127.0.0.1:9/' }), 'http://127.0.0.1:9')
+    assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'https://relay.example/' }), 'https://relay.example')
+    assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'http://relay.example' }), PUSH_RELAY_URL, 'no secret over plain http')
+    assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'http://127.0.0.1.evil.example' }), PUSH_RELAY_URL)
     assert.strictEqual(pushSendingEnabled({}), false)
     assert.strictEqual(pushSendingEnabled({ ZX0_PUSH: 'off' }), false)
     assert.strictEqual(pushSendingEnabled({ ZX0_PUSH: 'on' }), true)
@@ -224,6 +229,41 @@ try {
     await ok(quiet, 'send_message', { to: address, content: 'quietly', wait_seconds: 1 })
     await sleep(12_000)
     assert.strictEqual(notifies(ROUTE_B).length, 0)
+  })
+
+  await test('c0x0 send: a contact that gave its capability is woken once; a first message wakes nobody', async () => {
+    const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-push-send-'))
+    cleanup.push(() => fs.rmSync(home, { recursive: true, force: true }))
+    const options = { env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ...env } }
+    delete options.env.ZX0_HOME
+    spawnSync(process.execPath, [CLI, 'init'], options)
+    const data = path.join(home, '.0x0')
+    const ROUTE_D = '7'.repeat(64)
+    const CAP_D = `0x0push3.${ROUTE_D}.${'8'.repeat(64)}`
+    const known = { number: '0x0-555-0000-0104', pin: 'ab'.repeat(8) }
+    const stranger = { number: '0x0-555-0000-0105', pin: 'cd'.repeat(8) }
+    const id = '00000000-0000-4000-8000-000000000001'
+    fs.writeFileSync(path.join(data, 'contacts.json'), JSON.stringify([{ id, theirNumber: known.number, theirPin: known.pin, label: '', createdAt: Date.now() }]))
+    fs.writeFileSync(path.join(data, 'push-caps.json'), JSON.stringify({ schemaVersion: 1, channels: { [`contact:${id}`]: CAP_D } }))
+    const run = (to, content) => new Promise(resolve => {
+      const started = Date.now()
+      const p = spawn(process.execPath, [CLI, 'send', to.number, to.pin, content], options)
+      let text = ''
+      for (const stream of [p.stdout, p.stderr]) stream.on('data', d => { text += d })
+      p.on('close', () => resolve({ text, ms: Date.now() - started }))
+    })
+    const before = requests.length
+    const [woken, first] = await Promise.all([run(known, 'secret words'), run(stranger, 'hello stranger')])
+    const sent = requests.slice(before).filter(r => r.url === '/v3/notify')
+    assert.strictEqual(sent.length, 1, 'one notify, for the contact only')
+    assert.deepStrictEqual(sent[0].body, { v: 3, route: ROUTE_D, secret: '8'.repeat(64) })
+    assert.ok(!JSON.stringify(sent[0].body).includes('secret words'))
+    assert.match(woken.text, /queued/, woken.text)
+    assert.ok(woken.ms >= 40_000, `waited ${woken.ms} ms for the woken phone`)
+    assert.match(first.text, /queued/, first.text)
+    assert.ok(first.ms < 30_000, 'a first message waits as before')
+    assert.ok(fs.readFileSync(path.join(data, 'queue.jsonl'), 'utf8').includes('secret words'), 'the message stays here, queued')
   })
 
   if (monorepo) await test('the worklet and CLI share push-cap.js and push-preview.js; push-v3.js equals the relay client', () => {

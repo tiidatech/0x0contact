@@ -8,12 +8,27 @@ import { publicRelays } from '../core/relay-setting.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import * as identityStore from '../storage/identity.js'
 import * as queueStore from '../storage/queue.js'
+import * as contactsStore from '../storage/contacts.js'
+import * as pushCaps from '../storage/push-caps.js'
+import { PUSH_CAP } from '../core/push-cap.js'
+import { pushSendingEnabled, sendNotify } from '../core/push-notify.js'
 import { openChatHistory } from './chat-history.js'
 
 // How long to look for the peer before the message is queued. Public relays take longer: a phone
 // that just came to the front answered after 13 s, and behind a slow proxy a relay takes up to 20 s.
 const TTL = publicRelays() ? 45_000 : 10_000
 const FLUSH_TIMEOUT = 3_000
+// After a notify (docs/adr/0011), wait at least this long: the phone has to be opened first.
+const WOKEN_TTL = 45_000
+
+// The notification capability a contact at this address gave me while connected, or null.
+// Only someone I talked to before can be woken: a first message wakes nobody.
+function pushCapFor(theirNumber, pin) {
+  if (!pushSendingEnabled()) return null
+  const contact = contactsStore.loadAll().find(c => c.theirNumber === theirNumber && c.theirPin === pin)
+  const channel = contact ? `contact:${contact.id}` : null
+  return channel && pushCaps.get(channel) ? { cap: pushCaps.get(channel), entry: pushCaps.entry(channel) } : null
+}
 
 export async function cmdSend(theirNumber, pin, content) {
   const identity = identityStore.load()
@@ -83,7 +98,18 @@ export async function cmdSend(theirNumber, pin, content) {
     process.exit(0)
   })
 
-  setTimeout(async () => {
+  // Not found after a few seconds: ask the relay to show a plain alert on the phone, once. The
+  // message itself only ever goes directly; it is queued below if the phone does not come in time.
+  let ttl = TTL
+  const push = pushCapFor(theirNumber, pin)
+  if (push) {
+    setTimeout(() => {
+      if (connected || refused) return
+      if (sendNotify(push.cap, { preview: push.entry, text: content })) ttl = Math.max(ttl, WOKEN_TTL)
+    }, PUSH_CAP.notifyDelayMs)
+  }
+
+  const giveUp = async () => {
     if (!connected && !refused) {
       spinner.stop()
       queueStore.append({ type: 'contact', theirNumber, pin, content })
@@ -97,5 +123,11 @@ export async function cmdSend(theirNumber, pin, content) {
       await swarm.destroy()
       process.exit(0)
     }
+  }
+  const started = Date.now()
+  setTimeout(function check() {
+    const left = started + ttl - Date.now()
+    if (left > 0) setTimeout(check, left)
+    else giveUp()
   }, TTL)
 }

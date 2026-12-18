@@ -33,6 +33,12 @@ program
   .action(cmd('whoami', 'cmdWhoami'))
 
 program
+  .command('name [name]')
+  .description('show or set the name people you talk to see (up to 25 characters)')
+  .option('--clear', 'stop showing a name')
+  .action(cmd('name', 'cmdName'))
+
+program
   .command('renew')
   .description('renew your number (revokes all PINs; asks first)')
   .option('-y, --yes', 'renew without asking')

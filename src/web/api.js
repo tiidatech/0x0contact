@@ -13,7 +13,6 @@ import { admitPeer } from '../core/peer-gate.js'
 import * as trustStore from '../storage/trust.js'
 
 const { CONSENT } = trustStore
-import { queueNotificationSync } from '../core/notification-client.js'
 import { createNotifyScheduler, parsePushCapFrame } from '../core/push-cap.js'
 import { pushSendingEnabled, sendNotify } from '../core/push-notify.js'
 import * as identityStore from '../storage/identity.js'
@@ -21,9 +20,11 @@ import * as pinsStore from '../storage/pins.js'
 import * as messagesStore from '../storage/messages.js'
 import * as contactsStore from '../storage/contacts.js'
 import * as queueStore from '../storage/queue.js'
-import * as notificationStore from '../storage/notification.js'
 import * as seenIds from '../storage/seen-legacy.js'
 import * as pushCaps from '../storage/push-caps.js'
+import { parseNameFrame, writeName } from '../core/peer-name.js'
+import * as peerNames from '../storage/peer-names.js'
+import { myName } from '../storage/profile.js'
 
 
 function validateLabel(v) {
@@ -37,11 +38,6 @@ function validatePin(v) {
 }
 function validateContent(v) {
   return typeof v === 'string' && v.length <= 65536 ? v : null
-}
-function validatePlatform(v) {
-  if (v === 'fcm' || v === 'android') return 'android'
-  if (v === 'apns' || v === 'ios') return 'ios'
-  return null
 }
 function validateFilename(v) {
   if (typeof v !== 'string') return 'file'
@@ -72,8 +68,6 @@ export function createApiHandler(ws) {
   const pinSeenKey = pin => `pin:${pin.id}:${pin.valueHash}`
   const lobbySeenKey = (pin, shortKey) => `lobby:${pin.id}:${pin.valueHash}:${shortKey}`
   const contactSeenKey = contactId => `contact:${contactId}`
-
-  queueNotificationSync()
 
   // Opt-in push, sender side (docs/adr/0011): a peer that gave me its capability is asked to
   // be woken when a message for it is still waiting ~8 s later and it is not connected.
@@ -130,6 +124,18 @@ export function createApiHandler(ws) {
     pushCaps.apply(channel, parsePushCapFrame(msg))
   }
 
+  // The name the device `key` gave itself on `channel` (docs/adr/0017): unchecked, '' if none.
+  function claimedName(channel, key) {
+    return key ? peerNames.get(channel, key) : ''
+  }
+
+  // A name frame from an admitted device: kept for that device, and told to the UI.
+  function storeName(channel, key, msg, target) {
+    if (peerNames.apply(channel, key, parseNameFrame(msg))) {
+      sendEvent('peer.name', { ...target, key, claimedName: claimedName(channel, key) })
+    }
+  }
+
   // peer.status for a direct PIN ({ pinId }) or contact ({ contactId }). While another device
   // waits for a decision and the known one is away, that is the status: "changed", with the
   // waiting device as `peer`.
@@ -158,6 +164,8 @@ export function createApiHandler(ws) {
     seenIds.dropPrefix(`pin:${pinId}:${suffix}`)
     seenIds.dropPrefix(`lobby:${pinId}:${suffix}`)
     pushCaps.dropPrefix(`pin:${pinId}:${suffix}`)
+    peerNames.dropPrefix(`pin:${pinId}:${suffix}`)
+    peerNames.dropPrefix(`lobby:${pinId}:${suffix}`)
     if (pinValueHash === null) {
       messageQueue.delete(pinId)
       queueStore.removeByPinId(pinId)
@@ -178,6 +186,8 @@ export function createApiHandler(ws) {
     seenIds.dropPrefix('pin:')
     seenIds.dropPrefix('lobby:')
     pushCaps.dropPrefix('pin:')
+    peerNames.dropPrefix('pin:')
+    peerNames.dropPrefix('lobby:')
   }
 
   async function destroyPinConnections(pinId) {
@@ -224,14 +234,12 @@ export function createApiHandler(ws) {
         await destroyPinConnections(pin.id)
       }
       if (pinsStore.isActive(current) && !expiryTimers.has(pin.id)) schedulePinExpiry(current)
-      queueNotificationSync()
       sendEvent('inbox.list', { data: buildInbox() })
       return
     }
     if (pinsStore.isActive(current)) pinsStore.revoke(current.id)
     clearPinQueue(pin.id)
     await destroyPinConnections(pin.id)
-    queueNotificationSync()
     sendEvent('inbox.list', { data: buildInbox() })
   }
 
@@ -350,7 +358,6 @@ export function createApiHandler(ws) {
           if (prevMine.length === 0) {
             const newPinValue = generatePin()
             newPin = pinsStore.create({ value: newPinValue, label: '', expiry: 'none', expiresAt: null, type: 'direct' })
-            queueNotificationSync()
             conn.write(createPinMigrate(senderIdentity.number, newPinValue))
             sendEvent('lobby.migrated', { pinId, pubKeyHex, newPinId: newPin.id, newPinValue })
             sendEvent('inbox.list', { data: buildInbox() })
@@ -398,7 +405,6 @@ export function createApiHandler(ws) {
         if (value !== undefined && value !== null && value !== '' && !requestedValue) return
         const pinValue = requestedValue || generatePin()
         const pin = pinsStore.create({ value: pinValue, label: validateLabel(label), expiry: exp, expiresAt, type: pinType === 'lobby' ? 'lobby' : 'direct' })
-        queueNotificationSync()
         sendEvent('pin.created', { data: pin })
         sendEvent('inbox.list', { data: buildInbox() })
         await listen(pin)
@@ -414,7 +420,6 @@ export function createApiHandler(ws) {
         clearPinQueue(pin.id)
         await destroyPinConnections(pin.id)
         pinsStore.rotate(pin.id, generatePin())
-        queueNotificationSync()
         schedulePinExpiry(pinsStore.findById(pinId))
         const rotated = pinsStore.findById(pinId)
         sendEvent('pin.rotated', { pinId, data: rotated })
@@ -436,7 +441,6 @@ export function createApiHandler(ws) {
         clearPinQueue(pin.id)
         await destroyPinConnections(pin.id)
         pinsStore.revoke(pin.id)
-        queueNotificationSync()
         sendEvent('pin.revoked', { pinId })
         sendEvent('inbox.list', { data: buildInbox() })
         break
@@ -452,7 +456,6 @@ export function createApiHandler(ws) {
         const { generateNumber } = await import('../core/identity.js')
         const newNumber = generateNumber()
         identityStore.save({ ...identity, number: newNumber, renewedAt: Date.now() })
-        queueNotificationSync()
         sendEvent('number.renewed', { data: { number: newNumber } })
         sendEvent('inbox.list', { data: buildInbox() })
         break
@@ -461,25 +464,6 @@ export function createApiHandler(ws) {
       case 'prefs.set':
         // 将来: プリファレンス保存
         break
-
-      case 'notify.register': {
-        const { token, platform } = msg
-        const safePlatform = validatePlatform(platform)
-        if (!token || typeof token !== 'string' || token.length > 512 || !safePlatform) break
-        const notifyIdentity = identityStore.load()
-        if (!notifyIdentity) break
-        notificationStore.setPushToken(token, safePlatform)
-        await queueNotificationSync()
-        sendEvent('notify.registered', {})
-        break
-      }
-
-      case 'notify.unregister': {
-        notificationStore.disable()
-        await queueNotificationSync()
-        sendEvent('notify.unregistered', {})
-        break
-      }
 
       case 'file.send': {
         const { mimeType, dataBase64 } = msg
@@ -570,6 +554,7 @@ export function createApiHandler(ws) {
         if (typeof removeId === 'string') {
           seenIds.dropPrefix(contactSeenKey(removeId))
           pushCaps.apply(contactSeenKey(removeId), { cap: null })
+          peerNames.dropPrefix(contactSeenKey(removeId))
           pushNotifier.forget(contactSeenKey(removeId))
         }
         sendEvent('contact.removed', { contactId: removeId })
@@ -603,6 +588,7 @@ export function createApiHandler(ws) {
       entry.conn = conn
       entry.peer = peer
       entry.sender.attach(conn)
+      writeName(conn, myName())
 
       sendStatus(target, entry.channelId, 'connected', peer)
       flushMessageQueue(pin, conn)
@@ -622,6 +608,8 @@ export function createApiHandler(ws) {
           entry.sender.onAck(conn, msg)
         } else if (msg.type === 'push-cap') {
           storePushCap(pinSeenKey(pin), msg)
+        } else if (msg.type === 'name') {
+          storeName(pinSeenKey(pin), peer.key, msg, target)
         } else if (msg.type === 'message' && typeof msg.content === 'string') {
           const result = receiveFrame({
             msg, conn, seen: seenIds, channel: pinSeenKey(pin),
@@ -632,6 +620,7 @@ export function createApiHandler(ws) {
               sendEvent('message.received', {
                 pinId: pin.id,
                 peer,
+                claimedName: claimedName(pinSeenKey(pin), peer.key),
                 data: { content: msg.content, isMine: false, timestamp: Date.now() }
               })
             }
@@ -644,6 +633,7 @@ export function createApiHandler(ws) {
           sendEvent('file.received', {
             pinId: pin.id,
             peer,
+            claimedName: claimedName(pinSeenKey(pin), peer.key),
             data: {
               filename: msg.filename,
               mimeType: msg.mimeType,
@@ -701,6 +691,7 @@ export function createApiHandler(ws) {
       // Requesters' messages are ACKed (ADR 0010); replies on a public PIN are written as before.
       conn.sendProof?.()
       safeWrite(conn, createHello())
+      writeName(conn, myName())
 
       sendEvent('lobby.connected', { pinId: pin.id, pubKeyHex })
 
@@ -714,7 +705,9 @@ export function createApiHandler(ws) {
         const msg = parseMessage(data)
         if (!msg) return
 
-        if (msg.type === 'message' && typeof msg.content === 'string') {
+        if (msg.type === 'name') {
+          storeName(lobbySeenKey(pin, pubKeyHex.slice(0, 16)), pubKeyHex, msg, { pinId: pin.id, pubKeyHex })
+        } else if (msg.type === 'message' && typeof msg.content === 'string') {
           const shortKey = pubKeyHex.slice(0, 16)
           const result = receiveFrame({
             msg, conn, seen: seenIds, channel: lobbySeenKey(pin, shortKey),
@@ -724,6 +717,7 @@ export function createApiHandler(ws) {
               })
               sendEvent('lobby.message', {
                 pinId: pin.id, pubKeyHex, shortKey, peer,
+                claimedName: claimedName(lobbySeenKey(pin, shortKey), pubKeyHex),
                 data: { content: msg.content, isMine: false, timestamp: Date.now() }
               })
             }
@@ -737,6 +731,7 @@ export function createApiHandler(ws) {
           })
           sendEvent('lobby.file', {
             pinId: pin.id, pubKeyHex, shortKey, peer,
+            claimedName: claimedName(lobbySeenKey(pin, shortKey), pubKeyHex),
             data: {
               filename: msg.filename,
               mimeType: msg.mimeType,
@@ -899,6 +894,7 @@ export function createApiHandler(ws) {
       entry.conn = conn
       entry.peer = peer
       entry.sender.attach(conn)
+      writeName(conn, myName())
 
       sendStatus(target, entry.channelId, 'connected', peer)
       entry.sender.flush(conn)
@@ -911,6 +907,7 @@ export function createApiHandler(ws) {
         if (msg.type === 'hello') return entry.sender.onHello(conn, msg)
         if (msg.type === 'ack') return entry.sender.onAck(conn, msg)
         if (msg.type === 'push-cap') return storePushCap(contactSeenKey(contact.id), msg)
+        if (msg.type === 'name') return storeName(contactSeenKey(contact.id), peer.key, msg, target)
         if (msg.type !== 'message' || typeof msg.content !== 'string') return
 
         receiveFrame({
@@ -923,6 +920,7 @@ export function createApiHandler(ws) {
             sendEvent('contact.message.received', {
               contactId: contact.id,
               peer,
+              claimedName: claimedName(contactSeenKey(contact.id), peer.key),
               data: { content: msg.content, isMine: false, timestamp: Date.now() }
             })
           }
@@ -1070,6 +1068,16 @@ export function createApiHandler(ws) {
     return entry?.conn ? entry.peer : null
   }
 
+  // The name a peer gave itself (unchecked, '' if none): the device on a direct PIN or contact
+  // (`key`, else the connected one), or a requester on a public PIN (`pinId` and `pubKeyHex`).
+  function peerName({ pinId, contactId, pubKeyHex, key }) {
+    if (contactId) return claimedName(contactSeenKey(contactId), key ?? directEntry({ contactId })?.peer?.key)
+    const pin = pinId && pinsStore.findById(pinId)
+    if (!pin) return ''
+    if (pubKeyHex) return claimedName(lobbySeenKey(pin, pubKeyHex.slice(0, 16)), pubKeyHex)
+    return claimedName(pinSeenKey(pin), key ?? directEntry({ pinId })?.peer?.key)
+  }
+
   // Receive on every active PIN (the web UI on connect, the MCP server on start).
   function listenAll() {
     return Promise.all(pinsStore.getActive().map(pin => listen(pin).catch(() => {})))
@@ -1109,6 +1117,6 @@ export function createApiHandler(ws) {
   }
 
   // In-process callers (the MCP server) drive the same engine without a WebSocket.
-  return { dispatch, shutdown, listen, listenAll, announced, networkState, isConnected, connectedPeer, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
+  return { dispatch, shutdown, listen, listenAll, announced, networkState, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
 }
 

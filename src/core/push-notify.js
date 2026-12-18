@@ -20,7 +20,8 @@ export function pushSendingEnabled(env = process.env) {
 
 export function pushRelayUrl(env = process.env) {
   const value = env.ZX0_PUSH_RELAY
-  if (typeof value === 'string' && /^https?:\/\/[^\s]+$/.test(value)) return value.replace(/\/+$/, '')
+  // https only: the request carries the send secret. Plain http only to this machine (tests).
+  if (typeof value === 'string' && (/^https:\/\/[^\s]+$/.test(value) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/[^\s]*)?$/.test(value))) return value.replace(/\/+$/, '')
   return PUSH_RELAY_URL
 }
 

@@ -11,6 +11,7 @@ import { combineStates } from '../src/core/network-check.js'
 import * as uri from '../src/core/uri.js'
 import * as legacyAck from '../src/core/legacy-ack.js'
 import * as pushCap from '../src/core/push-cap.js'
+import * as peerName from '../src/core/peer-name.js'
 
 // The real trust store and the shared admission rule, in a temporary home.
 const trustHome = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-lifecycle-'))
@@ -313,12 +314,6 @@ const contactsStore = {
   remove: id => { state.contacts = state.contacts.filter(contact => contact.id !== id) }
 }
 
-const notificationStore = {
-  load: () => state.push,
-  setPushToken: (token, platform) => { state.push = { token, platform } },
-  disable: () => { state.push = null }
-}
-
 // In-memory seen-id store (ADR 0010) with the same interface as src/storage/seen-legacy.js.
 const seenRecords = new Map()
 const seenStore = {
@@ -326,6 +321,11 @@ const seenStore = {
   add: (channel, id) => seenRecords.set(channel, [...(seenRecords.get(channel) || []), id]),
   dropPrefix: prefix => { for (const key of [...seenRecords.keys()]) if (key.startsWith(prefix)) seenRecords.delete(key) }
 }
+
+// Names peers gave themselves (docs/adr/0017), kept in a scratch directory; my own name.
+const namesDir = path.join(trustHome, 'names')
+const peerNames = peerName.createNameStore({ fsImpl: fs, pathImpl: path, baseDir: () => namesDir })
+const profile = { name: '' }
 
 const stubs = {
   '../core/swarm.js': {
@@ -340,23 +340,21 @@ const stubs = {
   '../core/expiry.js': { scheduleAt, DURATION_RE, parseExpiry },
   '../core/uri.js': uri,
   '../core/identity.js': { generateNumber: () => '0x0-999-9999-9999' },
-  '../core/notification-client.js': {
-    notifyRecipient: () => Promise.resolve(false),
-    queueNotificationSync: () => Promise.resolve()
-  },
   '../storage/identity.js': identityStore,
   '../storage/pins.js': pinsStore,
   '../storage/messages.js': messagesStore,
   '../storage/contacts.js': contactsStore,
   '../storage/queue.js': queueStore,
-  '../storage/notification.js': notificationStore,
   '../storage/trust.js': trustStore,
   '../core/peer-gate.js': peerGate,
   '../core/legacy-ack.js': legacyAck,
   '../storage/seen-legacy.js': seenStore,
   '../core/push-cap.js': pushCap,
   '../core/push-notify.js': { pushSendingEnabled: () => false, sendNotify: () => false },
-  '../storage/push-caps.js': { get: () => null, apply: () => false, dropPrefix: () => {} }
+  '../storage/push-caps.js': { get: () => null, apply: () => false, dropPrefix: () => {} },
+  '../core/peer-name.js': peerName,
+  '../storage/peer-names.js': peerNames,
+  '../storage/profile.js': { myName: () => profile.name }
 }
 
 function requireStub(id) {
@@ -399,6 +397,8 @@ async function setup({ pins = [], queue = [] } = {}) {
   reset({ pins, queue })
   fs.rmSync(path.join(trustHome, 'trust.json'), { force: true })
   seenRecords.clear()
+  fs.rmSync(namesDir, { recursive: true, force: true })
+  profile.name = ''
   const ws = new FakeWebSocket()
   ws.engine = createApiHandler(ws)
   await flush()
@@ -409,9 +409,10 @@ function events(ws, name) {
   return ws.sent.filter(event => event.event === name)
 }
 
-// Frames written to a connection, without the capability hello every connection starts with (ADR 0010).
+// Frames written to a connection, without the capability hello (ADR 0010) and the name (ADR 0017)
+// every connection starts with.
 function written(conn) {
-  return conn.writes.map(raw => JSON.parse(raw.toString())).filter(frame => frame.type !== 'hello')
+  return conn.writes.map(raw => JSON.parse(raw.toString())).filter(frame => frame.type !== 'hello' && frame.type !== 'name')
 }
 
 let passed = 0
@@ -882,6 +883,96 @@ await test('a public PIN says hello and ACKs requesters but stores repeats once'
   await requester.emit('data', idMsg('may I?', 'peer-0003'))
   assert.equal(events(ws, 'lobby.message').length, 1)
   assert.equal(written(requester).filter(f => f.type === 'ack').length, 2)
+})
+
+console.log('\n── Names people give themselves (ADR 0017)')
+
+const nameFrame = name => Buffer.from(JSON.stringify({ version: '1', type: 'name', name }))
+const frames = conn => conn.writes.map(raw => JSON.parse(raw.toString()))
+
+await test('my name goes out after the hello, before anything queued, only to the admitted device', async () => {
+  const { pin, ws } = await openPin()
+  profile.name = 'Eiji'
+  await ws.receive({ cmd: 'message.send', pinId: pin.id, content: 'queued first' })
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  assert.deepEqual(frames(conn).map(f => f.type), ['hello', 'name', 'message'])
+  assert.equal(frames(conn)[1].name, 'Eiji')
+  const other = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', other)
+  assert.equal(other.writes.length, 0, 'another device gets nothing, not even the name')
+})
+
+await test('a name from the known device comes with its messages; another device cannot set one', async () => {
+  const { pin, ws } = await openPin()
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  await conn.emit('data', nameFrame('  Alice 🌸 '))
+  assert.deepEqual(events(ws, 'peer.name').map(e => [e.pinId, e.key, e.claimedName]), [[pin.id, KEY_A, 'Alice 🌸']])
+  await conn.emit('data', idMsg('hi', 'peer-0101'))
+  assert.equal(events(ws, 'message.received').at(-1).claimedName, 'Alice 🌸')
+  assert.equal(ws.engine.peerName({ pinId: pin.id }), 'Alice 🌸')
+  // Line breaks, direction overrides, too long: ignored, the old name stays.
+  for (const bad of ['a\nb', 'x'.repeat(26), 7]) await conn.emit('data', nameFrame(bad))
+  assert.equal(ws.engine.peerName({ pinId: pin.id }), 'Alice 🌸')
+  assert.equal(events(ws, 'peer.name').length, 1)
+  // A device that was turned away says nothing that counts.
+  const other = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', other)
+  await other.emit('data', nameFrame('Mallory'))
+  assert.equal(ws.engine.peerName({ pinId: pin.id }), 'Alice 🌸')
+  assert.equal(ws.engine.peerName({ pinId: pin.id, key: KEY_B }), '')
+  // An empty name clears it.
+  await conn.emit('data', nameFrame(''))
+  assert.equal(ws.engine.peerName({ pinId: pin.id }), '')
+})
+
+await test('a new device does not inherit the old one\'s name; revoking the PIN forgets it', async () => {
+  const { pin, ws } = await openPin()
+  const first = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', first)
+  await first.emit('data', nameFrame('Alice'))
+  await first.emit('close')
+  await swarms[0].emit('connection', new FakeConnection(KEY_B))
+  await ws.receive({ cmd: 'peer.consent', pinId: pin.id, expectedKey: KEY_B, consent: 'allowed' })
+  await settle()
+  const now = new FakeConnection(KEY_B)
+  await swarms[1].emit('connection', now)
+  assert.equal(ws.engine.peerName({ pinId: pin.id }), '')
+  await now.emit('data', idMsg('new phone', 'peer-0102'))
+  assert.equal(events(ws, 'message.received').at(-1).claimedName, '')
+  await now.emit('data', nameFrame('Alice'))
+  assert.equal(ws.engine.peerName({ pinId: pin.id }), 'Alice')
+  await ws.receive({ cmd: 'pin.revoke', pinId: pin.id })
+  await settle()
+  assert.equal(peerNames.get(`pin:${pin.id}:${pin.valueHash}`), '')
+})
+
+await test('contacts and public PIN requesters: names both ways', async () => {
+  const ws = await setup()
+  profile.name = 'Agent 7'
+  const contact = await ws.engine.dispatch({ cmd: 'chat.start', theirNumber: '0x0-111-2222-3333', theirPin: 'abcdef' })
+  const conn = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', conn)
+  assert.deepEqual(frames(conn).slice(0, 2).map(f => [f.type, f.name]), [['hello', undefined], ['name', 'Agent 7']])
+  await conn.emit('data', nameFrame('Bob'))
+  await conn.emit('data', idMsg('yo', 'peer-0103'))
+  assert.equal(events(ws, 'contact.message.received').at(-1).claimedName, 'Bob')
+  assert.equal(ws.engine.peerName({ contactId: contact.id }), 'Bob')
+  await ws.receive({ cmd: 'contact.remove', contactId: contact.id })
+  assert.equal(peerNames.get(`contact:${contact.id}`), '')
+
+  const pin = makePin({ type: 'lobby', value: 'lobby1' })
+  const lobby = await setup({ pins: [pin] })
+  profile.name = 'Shop'
+  await lobby.receive({ cmd: 'messages.list', pinId: pin.id })
+  const requester = new FakeConnection(KEY_B)
+  await swarms.at(-1).emit('connection', requester)
+  assert.deepEqual(frames(requester).slice(0, 2).map(f => [f.type, f.name]), [['hello', undefined], ['name', 'Shop']])
+  await requester.emit('data', nameFrame('Carol'))
+  await requester.emit('data', idMsg('hello shop', 'peer-0104'))
+  assert.equal(events(lobby, 'lobby.message').at(-1).claimedName, 'Carol')
+  assert.equal(lobby.engine.peerName({ pinId: pin.id, pubKeyHex: KEY_B }), 'Carol')
 })
 
 console.log(`\nAPI lifecycle integration: ${passed} passed, ${failed} failed`)

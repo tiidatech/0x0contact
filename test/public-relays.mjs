@@ -5,6 +5,7 @@
 import assert from 'assert'
 import crypto from 'crypto'
 import fs from 'fs'
+import http from 'http'
 import os from 'os'
 import path from 'path'
 import { WebSocketServer } from 'ws'
@@ -494,6 +495,49 @@ await test('CLI without UDP: c0x0 send delivers, and waits longer than over UDP 
   })
   assert.match(out, /\[sent\]/, out)
   await arrives(h, 'sent with c0x0 send', 20_000)
+})
+
+await test('CLI without UDP: a phone that opted in gives its notification key; once it is gone, a waiting message wakes it', async () => {
+  const requests = []
+  const pushRelay = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', c => { body += c })
+    req.on('end', () => { try { requests.push({ url: req.url, body: JSON.parse(body) }) } catch {} ; res.end('{"ok":true}') })
+  })
+  await new Promise(resolve => pushRelay.listen(0, '127.0.0.1', resolve))
+  try {
+    const a = await start('push-a', { ZX0_PUSH: 'on', ZX0_PUSH_RELAY: `http://127.0.0.1:${pushRelay.address().port}` })
+    const number = '0x0-555-0000-0201'
+    const pin = crypto.randomBytes(8).toString('hex')
+    const route = crypto.randomBytes(32).toString('hex')
+    const secret = crypto.randomBytes(32).toString('hex')
+    const home = path.join(root, 'push-phone')
+    fs.mkdirSync(home)
+    const PHONE = fileURLToPath(new URL('./push-phone.mjs', import.meta.url))
+    const phone = spawn(process.execPath, [PHONE, number, pin, `0x0push3.${route}.${secret}`], { env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ...env } })
+    let got = ''
+    phone.stdout.on('data', d => { got += d })
+    const address = `https://0x0.contact/a#${number}/${pin}`
+    try {
+      const sent = await a.call('send_message', { to: address, content: 'while it is open', wait_seconds: 40 })
+      assert.equal(sent.status, 'delivered', JSON.stringify(sent))
+      const caps = path.join(root, 'push-a', '.0x0', 'push-caps.json')
+      await until(() => fs.existsSync(caps) && fs.readFileSync(caps, 'utf8').includes(route), 'the key to be kept', 20_000)
+      assert.ok(got.includes('while it is open'))
+    } finally {
+      phone.kill('SIGTERM')
+    }
+    await new Promise(resolve => phone.once('close', resolve))
+    await sleep(3000)
+    assert.equal(requests.length, 0, 'a delivered message wakes nobody')
+    const waiting = await a.call('send_message', { to: address, content: 'secret words', wait_seconds: 1 })
+    assert.notEqual(waiting.status, 'delivered')
+    await until(() => requests.length > 0, 'the notify', 30_000)
+    assert.deepEqual(requests[0], { url: '/v3/notify', body: { v: 3, route, secret } })
+    assert.ok(!JSON.stringify(requests).includes('secret words') && !JSON.stringify(requests).includes(pin))
+  } finally {
+    pushRelay.close()
+  }
 })
 
 await test('CLI without UDP: chat connects and a line arrives', async () => {
