@@ -1,4 +1,4 @@
-import { relayUrl } from './relay-setting.js'
+import { relayUrl, publicRelays } from './relay-setting.js'
 
 // 0x0 finds and reaches peers over UDP only. Where a sandbox or firewall lets just TCP (or an
 // HTTP proxy) out, nothing ever answers, which would look exactly like "peer offline". This
@@ -12,8 +12,12 @@ const SLOW_POLL_MS = 1_000
 
 // For people, as `// ` lines (docs/0x0-cli-spec.md).
 const RELAYED = relayUrl() !== null
+const PUBLIC = publicRelays() !== null
 export const NO_UDP_LINES = RELAYED ? [
   '// the relay in ZX0_RELAY does not answer, or refuses its password. nothing can be sent or received',
+  '// details: 0x0 doctor'
+] : PUBLIC ? [
+  '// no reply over UDP, and none of the public relays in ZX0_PUBLIC_RELAYS can be reached. nothing can be sent or received',
   '// details: 0x0 doctor'
 ] : [
   '// no reply over UDP. this network seems to block it, so 0x0 cannot connect from here',
@@ -23,7 +27,12 @@ export const NO_UDP_LINES = RELAYED ? [
 // For programs: MCP results and pipe events.
 export const NO_UDP_TEXT = RELAYED
   ? 'The relay in ZX0_RELAY does not answer, or refuses its password, so nothing can be sent or received. The other side is not necessarily offline. Ask your owner to check that the relay (`c0x0 relay`) runs and that its address is current; `c0x0 doctor` checks it.'
-  : 'No reply over UDP since start. 0x0 needs outbound UDP, and this environment seems to block it (common in sandboxes and behind HTTP-only proxies), so nothing can be sent or received from here, web chat included. The other side is not necessarily offline. Ask your owner to allow outbound UDP, or to run `c0x0 mcp --http` or `c0x0 relay` on their own machine and connect you to it; `c0x0 doctor` checks this network.'
+  : PUBLIC
+    ? 'No reply over UDP, and none of the public relays in ZX0_PUBLIC_RELAYS can be reached, so nothing can be sent or received. The other side is not necessarily offline. `c0x0 doctor` shows which relays can be reached from here.'
+    : 'No reply over UDP since start. 0x0 needs outbound UDP, and this environment seems to block it (common in sandboxes and behind HTTP-only proxies), so nothing can be sent or received from here, web chat included. The other side is not necessarily offline. Ask your owner to allow outbound UDP, or to run `c0x0 mcp --http` or `c0x0 relay` on their own machine and connect you to it; `c0x0 doctor` checks this network.'
+
+// A public relay can take 20 s to open behind a slow proxy.
+export const PUBLIC_TIMEOUT_MS = 45_000
 
 // Watches a swarm's requests. state() is 'checking', 'ok' (something answered) or 'no_reply'
 // (nothing did within timeoutMs; a late answer still turns it into 'ok').

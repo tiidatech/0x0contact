@@ -2,10 +2,12 @@ import crypto from 'crypto'
 import Hyperswarm from 'hyperswarm'
 import * as peerSecret from '../storage/peer-secret.js'
 import { startWebHost } from './webrtc-host.js'
-import { watchNetwork } from './network-check.js'
+import { watchNetwork, PUBLIC_TIMEOUT_MS } from './network-check.js'
 import { createProof, readProof } from './pin-proof.js'
 import { openSwarm } from './shared-node.js'
-import { relayUrl } from './relay-setting.js'
+import { relayUrl, publicRelays } from './relay-setting.js'
+import { PublicSwarm } from '../public-relays/swarm.js'
+import { EventEmitter } from 'events'
 import relayClient from '../relay/client.cjs'
 
 // One swarm per channel, with a key derived from this device's secret and the
@@ -14,12 +16,49 @@ import relayClient from '../relay/client.cjs'
 // `proof` is pinProof(number, pin) of the channel. Its connections have sendProof(), for the
 // moment the peer is admitted. Through a relay the proofs were exchanged before the swarm hands
 // the connection over, and `conn.proven` says whether the peer's counts (peer-gate.js).
-export function createSwarm(topic, proof) {
+// own: the topic is one of this device's PINs (it listens there); otherwise someone else's (it dials).
+export function createSwarm(topic, proof, { own = false } = {}) {
   const seed = crypto.createHmac('sha256', peerSecret.load()).update(topic).digest()
-  const swarm = relayUrl() ? relayed(seed, proof) : openSwarm({ seed, ...testBootstrap() })
+  let swarm = relayUrl() ? relayed(seed, proof) : openSwarm({ seed, ...testBootstrap() })
   if (!relayUrl()) swarm.on('connection', conn => { conn.sendProof = () => conn.write(createProof(proof, conn)) })
-  swarm.network = watchNetwork(swarm)
+  // Only on 16-character PINs: from the address a relay shows, anyone could find a shorter one.
+  const relays = proof.strong ? publicRelays() : null
+  if (relays) swarm = new BothSwarm([swarm, new PublicSwarm({ seed, relays, own, prepare: (conn, ready) => exchangeProofs(conn, proof, ready) })])
+  swarm.network = watchNetwork(swarm, relays ? { timeoutMs: PUBLIC_TIMEOUT_MS } : undefined)
   return swarm
+}
+
+// The usual way and public relays (ADR 0016) at once, as one swarm: whichever connects. A peer may
+// come over both; the commands take one connection per peer anyway.
+class BothSwarm extends EventEmitter {
+  constructor(parts) {
+    super()
+    this.parts = parts
+    this.keyPair = parts[0].keyPair
+    this.destroyed = false
+    const stats = { requests: {} }
+    Object.defineProperty(stats.requests, 'responses', { get: () => parts.reduce((sum, p) => sum + p.dht.stats.requests.responses, 0) })
+    this.dht = { stats }
+    for (const part of parts) part.on('connection', (conn, info) => { if (!this.destroyed) this.emit('connection', conn, info) })
+  }
+
+  join(topic, options) {
+    const sessions = this.parts.map(part => part.join(topic, options))
+    const session = {
+      destroyed: false,
+      // Announced as soon as one way is: without UDP the other may take long to give up.
+      flushed: () => Promise.any(sessions.map(s => s.flushed())).catch(() => true).then(() => true),
+      refresh: (options) => Promise.allSettled(sessions.map(s => s.refresh(options))),
+      destroy: () => { session.destroyed = true; return Promise.allSettled(sessions.map(s => s.destroy())) }
+    }
+    return session
+  }
+
+  async destroy() {
+    if (this.destroyed) return
+    this.destroyed = true
+    await Promise.allSettled(this.parts.map(part => part.destroy()))
+  }
 }
 
 // For networks that block UDP: the DHT node is in a relay (ADR 0014).
@@ -87,7 +126,7 @@ function testBootstrap() {
 // browsers (WebRTC) and Hyperswarm peers reach the same onConnection handler.
 // The returned swarm's destroy() closes both.
 export function openChannel(topic, proof, onConnection) {
-  const swarm = createSwarm(topic, proof)
+  const swarm = createSwarm(topic, proof, { own: true })
   swarm.on('connection', onConnection)
   const web = startWebHost({ topic, keyPair: swarm.keyPair, onConnection })
   const destroySwarm = swarm.destroy.bind(swarm)

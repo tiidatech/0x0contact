@@ -12,7 +12,7 @@ import * as queueStore from '../storage/queue.js'
 import { DATA_DIR } from '../storage/home.js'
 import { SAFE, SAFE_SUMMARY, createRateLimiter, truncateBytes } from '../core/safe-mode.js'
 import { NO_UDP_TEXT } from '../core/network-check.js'
-import { relayUrl } from '../core/relay-setting.js'
+import { relayUrl, publicRelays } from '../core/relay-setting.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
 
 const INSTRUCTIONS = `0x0 gives you a private contact address: your number plus a PIN, shared as a link: https://0x0.contact/a#<number>/<pin> (the older form 0x0://<number>/<pin> is also accepted wherever an address is expected).
@@ -32,6 +32,8 @@ const REMOTE_NOTE = `\nThis 0x0 runs on your owner's machine and you reach it ov
 // Through a relay (swarm.js) a first device that did not prove it knows a long PIN waits too.
 const FIRST_CONTACT = 'Nobody is known on this address yet. This device did not prove that it knows the PIN (an older 0x0 cannot, and a PIN shorter than 16 digits does not count), so it could be whoever runs the relay. Tell your owner now: the other person is waiting. The safe way, on one of your PINs: the person updates 0x0 and connects again, then nothing has to be allowed. Otherwise allow it only after they confirm through another channel than 0x0 that they are trying to connect right now; that is strong evidence, not proof.'
 const RELAY_NOTE = '\nYou are connected through a relay, because this network blocks UDP. Whoever runs it cannot read messages, but could try to pose as someone who contacts you for the first time. So a first device that cannot prove it knows the PIN appears in waiting_devices with "first_contact", even when you expect it.'
+
+const PUBLIC_NOTE = '\nPublic relays are on (ZX0_PUBLIC_RELAYS): connections with 0x0 users who also turned them on may pass through relays run by strangers, on PINs of 16 characters only (new PINs have 16; give people a new one rather than an older, shorter one). The relays cannot read messages or pose as a device, but they see this machine\'s IP address, when it talks, and which of its addresses it uses (also an old and a new PIN), and may lose or delay messages.'
 
 const SAFE_NOTE = `\nAgent Safe Mode is on: ${SAFE_SUMMARY}.`
 
@@ -346,7 +348,7 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
 
   const tools = []
   const registerTool = (...tool) => tools.push(tool)
-  const instructions = INSTRUCTIONS + (relayUrl() ? RELAY_NOTE : '') + (remote ? REMOTE_NOTE : '') + (safe ? SAFE_NOTE : '')
+  const instructions = INSTRUCTIONS + (relayUrl() ? RELAY_NOTE : '') + (publicRelays() ? PUBLIC_NOTE : '') + (remote ? REMOTE_NOTE : '') + (safe ? SAFE_NOTE : '')
 
   function newServer(delivery) {
     const server = new McpServer({ name: '0x0', version }, { instructions })

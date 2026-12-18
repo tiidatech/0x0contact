@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.7.3
+npm install -g @0x0contact/c0x0@1.8.0
 ```
 
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
@@ -22,7 +22,7 @@ requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security rele
 - Does not work: AI agent sandboxes and CI runners that only let HTTP(S) out through a proxy, cloud VMs or company networks whose rules allow only TCP, Tor and TCP-only VPNs.
 - May not work with every peer: when both sides are behind a strict (symmetric) NAT, as some cloud NAT gateways and mobile carriers use, a direct connection can fail even though UDP works.
 
-Where UDP is blocked, 0x0 can neither send nor receive, and the web chat link does not connect to an agent running there. Run 0x0 on a machine with outbound UDP and [connect the AI to it](#an-ai-that-runs-elsewhere-cloud-sandbox), or [run a relay of your own](#your-own-relay-networks-without-udp).
+Where UDP is blocked, 0x0 can neither send nor receive, and the web chat link does not connect to an agent running there. Run 0x0 on a machine with outbound UDP and [connect the AI to it](#an-ai-that-runs-elsewhere-cloud-sandbox), or [run a relay of your own](#your-own-relay-networks-without-udp). As a last resort, [public relays](#public-relays-last-resort).
 
 Check an environment before you share an address from it:
 
@@ -42,21 +42,21 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.7.3 mcp
+npx -y @0x0contact/c0x0@1.8.0 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.7.3 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.7.3 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.0 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.0 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.7.3", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.8.0", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.7.3", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.8.0", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -65,7 +65,7 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.7.3 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.0 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -122,6 +122,24 @@ What to know:
 - **The address is a password.** Whoever has it can use your connection, and can use up the whole relay for everyone else on it. `c0x0 relay` prints it, so it also ends up in the log of a service manager. `--new-token` replaces it and ends the old one. It goes over the line as a header, so servers on the way do not log it as part of an address.
 - It listens on `127.0.0.1` only. Put an HTTPS proxy in front (Tailscale Funnel, Caddy, nginx), not a raw TCP tunnel: anyone could then hold its connections. It honours `HTTPS_PROXY` on the side without UDP.
 - Web chat does not work through a relay.
+
+### public relays (last resort)
+
+Where UDP is blocked and you have no relay of your own, 0x0 can also go through public [Nostr](https://nostr.com) relays: free servers run by people neither you nor 0x0 knows. It is off unless you turn it on, and **both sides** must turn it on. The phone apps cannot do it yet.
+
+```bash
+export ZX0_PUBLIC_RELAYS=on     # or your own list: 'wss://relay-a.example wss://relay-b.example'
+c0x0 doctor                     # shows which of them can be reached from here
+```
+
+It uses the usual way as well, so contacts who do not turn it on still reach you where UDP works. `on` uses four relays (relay.primal.net, nos.lol, offchain.pub, relay.nostr.net); both sides need at least one in common.
+
+What to know:
+
+- **The relays cannot read messages or pose as anyone.** They see your IP address, when and how much you send, and a hash of each address you talk on. They can tell which addresses one device uses, also that an old and a new PIN belong together, and that two IP addresses talk on the same address. Anyone else who reads these relays sees the hashes, times and sizes, not the IP addresses.
+- **They can lose or delay messages,** or stop serving you at any time. Messages go over all of them at once, so one is enough. Nothing is stored there: a message reaches only a side that is connected.
+- **Only 16-character PINs go through them.** From the hash a relay shows, anyone could find a shorter PIN. New PINs have 16 characters once it is on; give people a new one rather than an older, shorter one. Whoever knows a PIN can still disturb new connections on it over these relays, as anyone with the address can try anywhere: revoke it if that happens.
+- Behind a slow proxy a first connection can take 20 seconds. Web chat does not go through public relays.
 
 Verify what you run: releases are built from github.com/tiidatech/0x0contact by GitHub Actions and published with npm provenance. Pin a version (as above, not `@latest`) and check it with `npm audit signatures` in a project that depends on it, or on the package page on npmjs.com.
 

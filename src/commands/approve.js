@@ -43,7 +43,7 @@ export async function cmdApprove(shortKey, message) {
   }).start()
 
   const topic = channelSecret(identity.number, targetPin.value)
-  const swarm = createSwarm(topic, pinProof(identity.number, targetPin.value))
+  const swarm = createSwarm(topic, pinProof(identity.number, targetPin.value), { own: true })
   let approved = false
 
   swarm.join(topic, { server: true, client: true })
