@@ -120,7 +120,12 @@ async function phone(topic, { name, cap, client = false, dropFirst = false, olde
   })
   const join = async () => {
     const discovery = swarm.join(topic, client ? { server: false, client: true } : { server: true, client: false })
-    if (!client) await discovery.flushed()
+    if (!client) return discovery.flushed()
+    // Hyperswarm looks once, then after 10 minutes: on a slow machine the other side may not be
+    // announced yet, so look again until connected, as the app and the CLI do.
+    const again = setInterval(() => { if (!conns.length) discovery.refresh({ client: true, server: false }).catch(() => {}) }, 2_000)
+    again.unref()
+    cleanup.push(() => clearInterval(again))
   }
   if (!later) await join()
   cleanup.push(() => swarm.destroy())
