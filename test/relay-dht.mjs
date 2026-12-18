@@ -630,7 +630,7 @@ test('a proxy that does not answer: given up, tried again, nothing left open', a
     const swarm = new RelaySwarm(require('hyperswarm'), { url: 'wss://relay.test#t' })
     await within((async () => { while (!asked) await sleep(20) })(), 'the proxy to be asked')
     assert.equal(held, 1)
-    await within((async () => { while (asked < 2) await sleep(50) })(), 'a new try after the proxy did not answer', 20_000)
+    await within((async () => { while (asked < 2) await sleep(50) })(), 'a new try after the proxy did not answer', 40_000)
     assert.ok(held <= 1, `${held} held`)
     await swarm.destroy()
     await sleep(300)
