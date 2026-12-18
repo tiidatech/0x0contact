@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.8.1
+npm install -g @0x0contact/c0x0@1.8.2
 ```
 
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
@@ -42,21 +42,21 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.8.1 mcp
+npx -y @0x0contact/c0x0@1.8.2 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.1 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.1 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.2 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.2 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.8.1", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.8.2", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.8.1", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.8.2", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -65,7 +65,7 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.1 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.2 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)

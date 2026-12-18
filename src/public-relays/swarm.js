@@ -19,7 +19,13 @@ const RESEND_MS = 4_000
 const DEAD_MS = 60_000 // waiting this long for an answer, with nothing heard since: gone
 const QUIET_MS = 60_000 // a ping after this long without sending
 const WINDOW = 16 // frames on their way
-const AHEAD = 32 // frames kept that came before their turn
+// Frames kept that came before their turn: no more than a sender has on its way (WINDOW), and a
+// byte bound, so that someone who knows the PIN cannot fill memory.
+const AHEAD = WINDOW
+const AHEAD_BYTES = 512 * 1024
+const FIRST_MAX = 1_024 // a first frame is about 300 characters
+const FIRSTS_PER_S = 100 // first frames tried per channel and second, so junk costs little
+const LIVED_MS = 30_000 // a connection that lasted this long counts as a success for the dial backoff
 const MAX_QUEUE = 64 // frames waiting to go; then writes wait
 const MAX_GUESTS = 16 // per channel: connections being made or open
 const OPEN_LIMIT_MS = 60_000 // for the Noise handshake, once both are listening
@@ -77,6 +83,7 @@ export class Pipe {
     this.next = 0 // our next frame
     this.seen = 0 // frames of theirs before this one have arrived
     this.early = new Map()
+    this.earlyBytes = 0
     this.unacked = new Map()
     this.queue = []
     this.heard = Date.now()
@@ -172,9 +179,13 @@ export class Pipe {
     this.pump()
     if (head.n === undefined) return
     if (!count(head.n)) return
-    if (head.n >= this.seen && head.n < this.seen + AHEAD) this.early.set(head.n, { head, data })
+    if (head.n >= this.seen && head.n < this.seen + AHEAD && !this.early.has(head.n) && this.earlyBytes + data.length <= AHEAD_BYTES) {
+      this.early.set(head.n, { head, data })
+      this.earlyBytes += data.length
+    }
     for (let f; (f = this.early.get(this.seen)); this.seen++) {
       this.early.delete(this.seen)
+      this.earlyBytes -= f.data.length
       if (f.data.length) this.stream.push(Buffer.from(f.data))
       if (f.head.end) this.stream.push(null)
     }
@@ -317,6 +328,7 @@ export class PublicSwarm extends EventEmitter {
   _listen(host, key) {
     const guests = new Map() // guest's ephemeral key -> { pipe, key, opened, since, hello }
     const recent = new Map() // ephemeral keys that started a guest lately -> when: again is a replay
+    const firsts = { second: 0, count: 0 }
     const line = this._line(host, (content) => {
       // A frame of a guest we know, under its own key.
       const known = split(content)
@@ -326,7 +338,12 @@ export class PublicSwarm extends EventEmitter {
         if (frame) { guest.hello = null; guest.pipe.receive(frame) }
         return
       }
-      // A first frame, under the channel's key: says hello with our key for this guest.
+      // A first frame, under the channel's key: says hello with our key for this guest. Its form and
+      // how many came this second are checked before any decryption.
+      if (!plausible(content) || content.length > FIRST_MAX) return
+      const second = Math.floor(Date.now() / 1000)
+      if (second !== firsts.second) { firsts.second = second; firsts.count = 0 }
+      if (++firsts.count > FIRSTS_PER_S) return
       const frame = unseal(key, host, content)
       if (!frame) return
       const { from, n, t, e } = frame.head
@@ -358,12 +375,15 @@ export class PublicSwarm extends EventEmitter {
   }
 
   // A place for a new guest: one that has not opened in time gives its place, else the oldest such
-  // that is not too young to have had a chance.
+  // that is not too young to have had a chance, else the open one heard from least lately.
   _room(guests) {
     const now = Date.now()
     for (const [id, g] of guests) if (!g.opened && now - g.since > GUEST_OPEN_MS) { g.pipe.stream.destroy(); guests.delete(id) }
     if (guests.size < MAX_GUESTS) return true
-    const waiting = [...guests].filter(([, g]) => !g.opened && now - g.since > GUEST_MIN_MS).sort((a, b) => a[1].since - b[1].since)[0]
+    let waiting = [...guests].filter(([, g]) => !g.opened && now - g.since > GUEST_MIN_MS).sort((a, b) => a[1].since - b[1].since)[0]
+    // All open: the one heard from least lately makes room (it dials again if it still wants to),
+    // so that whoever knows a public PIN cannot hold every place with connections of their own.
+    waiting ??= [...guests].filter(([, g]) => now - g.since > GUEST_MIN_MS).sort((a, b) => a[1].pipe.heard - b[1].pipe.heard)[0]
     if (!waiting) return false
     waiting[1].pipe.stream.destroy()
     guests.delete(waiting[0])
@@ -401,8 +421,15 @@ export class PublicSwarm extends EventEmitter {
           answer = { key: connKey, pipe }
           answers.set(reply.id, answer)
           answer.noise = this._take(true, pipe)
-          answer.noise.opened.then(ok => { if (ok) { opened = true; tries = 0 } })
-          answer.noise.on('close', () => { answers.delete(reply.id); if (opened && !answers.size) end() })
+          // The backoff starts over only after a connection that lasted: one turned away at once
+          // (another device that knows the PIN) must not make us dial every few seconds.
+          let openedAt = 0
+          answer.noise.opened.then(ok => { if (ok) { opened = true; openedAt = Date.now() } })
+          answer.noise.on('close', () => {
+            if (openedAt && Date.now() - openedAt >= LIVED_MS) tries = 0
+            answers.delete(reply.id)
+            if (opened && !answers.size) end()
+          })
           if (!first.head.hello) pipe.receive(first)
           return
         }

@@ -151,6 +151,29 @@ await test('frames out of order, twice or far ahead', async () => {
   q.stream.destroy()
 })
 
+await test('frames that come early: at most a window of them, and a bounded number of bytes', () => {
+  const p = new Pipe(() => {})
+  for (let n = 1; n < 100; n++) p.receive({ head: { n, a: 0 }, data: crypto.randomBytes(24 * 1024) })
+  assert.ok(p.early.size <= 16, `${p.early.size} kept`)
+  assert.ok(p.earlyBytes <= 512 * 1024)
+  p.receive({ head: { n: 0, a: 0 }, data: Buffer.from('x') })
+  assert.equal(p.early.size, 0)
+  assert.equal(p.earlyBytes, 0)
+  p.stream.destroy()
+})
+
+await test('all places taken by open connections: the quietest one makes room', () => {
+  const s = new PublicSwarm({ seed: crypto.randomBytes(32), relays: [], own: true })
+  const guests = new Map()
+  const closed = []
+  const old = Date.now() - 60_000
+  for (let i = 0; i < 16; i++) guests.set(`g${i}`, { opened: true, since: old, pipe: { heard: old + i, stream: { destroy: () => closed.push(i) } } })
+  assert.equal(s._room(guests), true)
+  assert.deepEqual(closed, [0])
+  assert.equal(guests.size, 15)
+  s.destroy()
+})
+
 await test('two peers talk over two relays; the same Noise keys as the usual way', async () => {
   const r1 = await fakeRelay()
   const r2 = await fakeRelay()
