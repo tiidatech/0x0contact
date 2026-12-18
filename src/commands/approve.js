@@ -57,7 +57,7 @@ export async function cmdApprove(shortKey, message) {
     spinner.stop()
 
     // 専用 PIN を生成して pin_migrate を送信
-    const newPinValue = generatePin(targetPin.value.length)
+    const newPinValue = generatePin()
     const newPin = pinsStore.create({ value: newPinValue, label: '', expiry: 'none', expiresAt: null, type: 'direct' })
     conn.sendProof?.()
     conn.write(createPinMigrate(identity.number, newPinValue))

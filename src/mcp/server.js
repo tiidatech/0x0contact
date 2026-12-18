@@ -11,7 +11,8 @@ import * as contactsStore from '../storage/contacts.js'
 import * as queueStore from '../storage/queue.js'
 import { DATA_DIR } from '../storage/home.js'
 import { SAFE, SAFE_SUMMARY, createRateLimiter, truncateBytes } from '../core/safe-mode.js'
-import { NO_UDP_TEXT } from '../core/network-check.js'
+import { NO_UDP_TEXT, SHORT_PIN_NOTE } from '../core/network-check.js'
+import { STRONG_PIN } from '../core/pin-proof.js'
 import { relayUrl, publicRelays } from '../core/relay-setting.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
 
@@ -207,7 +208,10 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
   }
 
   // As a field, only while nothing answers over UDP: "queued" and "timed_out" mean something else then.
-  function tellNetwork() {
+  // With public relays on, an address with a short PIN cannot go through them: said whenever such a
+  // message waits, as the relays may answer for our own PINs while UDP does not.
+  function tellNetwork(theirPin) {
+    if (theirPin && theirPin.length < STRONG_PIN && publicRelays()) return { public_relays: SHORT_PIN_NOTE }
     return engine.networkState() === 'no_reply' ? { network_problem: NO_UDP_TEXT } : {}
   }
 
@@ -442,7 +446,7 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
       if (sent.status === 'untrusted') return fail(untrustedPeer(sent.peer))
       const status = await settle(sent, waitMs, signal)
       const waiting = status === 'queued' ? waitingDevices({ from: formatAddress(address.number, address.pin) }) : []
-      return json({ status, to: formatAddress(address.number, address.pin), ...tellDevices(waiting), ...(status === 'queued' ? tellNetwork() : {}) })
+      return json({ status, to: formatAddress(address.number, address.pin), ...tellDevices(waiting), ...(status === 'queued' ? tellNetwork(address.pin) : {}) })
     }
 
     const own = pinsStore.findByValue(pin)

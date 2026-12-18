@@ -86,7 +86,7 @@ export async function cmdSend(theirNumber, pin, content) {
       spinner.stop()
       queueStore.append({ type: 'contact', theirNumber, pin, content })
       if (swarm.network.state() === 'no_reply') {
-        for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+        for (const line of swarm.network.lines) console.log(chalk.gray(line))
         console.log(chalk.gray('// queued for delivery (TTL: 72h)'))
       } else {
         console.log(chalk.gray('// peer offline. queued for delivery (TTL: 72h)'))

@@ -54,19 +54,9 @@ function run(cmd, env = ENV) {
 section('Unit: core/pin.js')
 const { generatePin, hashPin } = await import('../src/core/pin.js')
 
-test('generatePin() — デフォルト6文字', () => {
-  const p = generatePin()
-  assert.strictEqual(p.length, 6, `length=${p.length}`)
-})
-
-test('generatePin() — 指定長（4文字）', () => {
-  const p = generatePin(4)
-  assert.strictEqual(p.length, 4)
-})
-
-test('generatePin() — 指定長（16文字）', () => {
-  const p = generatePin(16)
-  assert.strictEqual(p.length, 16)
+test('generatePin() — 常に16文字（1.8.1）', () => {
+  assert.strictEqual(generatePin().length, 16)
+  assert.strictEqual(generatePin(4).length, 16) // 長さを渡されても短くしない
 })
 
 test('generatePin() — 16進数のみ', () => {
@@ -523,7 +513,7 @@ test('0x0 setup --json — 未初期化でも番号とPINを発行し、default 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-setup-'))
   const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home }
   const first = JSON.parse(run('setup --label alice --expires 7d --json', env))
-  assert.match(first.address, /^https:\/\/0x0\.contact\/a#0x0-\d{3}-\d{4}-\d{4}\/[0-9a-f]{6}$/)
+  assert.match(first.address, /^https:\/\/0x0\.contact\/a#0x0-\d{3}-\d{4}-\d{4}\/[0-9a-f]{16}$/)
   assert.strictEqual(first.legacy_address, `0x0://${first.number}/${first.pin}`)
   assert.strictEqual(first.created_number, true)
   assert.strictEqual(first.label, 'alice')

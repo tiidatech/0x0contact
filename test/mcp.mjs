@@ -46,7 +46,7 @@ await test('initializes an identity on first run', async () => {
 let direct
 await test('creates a direct PIN with expiry and a shareable address', async () => {
   direct = await call('create_pin', { label: 'deploy-bot', expires: '1h' })
-  assert.match(direct.pin, /^[0-9a-f]{6}$/)
+  assert.match(direct.pin, /^[0-9a-f]{16}$/)
   assert.strictEqual(direct.type, 'direct')
   assert.strictEqual(direct.label, 'deploy-bot')
   const { number } = await call('whoami')

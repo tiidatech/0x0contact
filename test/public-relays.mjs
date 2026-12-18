@@ -433,13 +433,22 @@ await test('CLI without UDP: chat connects and a line arrives', async () => {
   }
 })
 
+await test('an address with a short PIN: said that public relays do not carry it', async () => {
+  const g = await start('g')
+  const r = await g.call('send_message', { to: 'https://0x0.contact/a#0x0-123-4567-8901/a3f9c2', content: 'short', wait_seconds: 1 })
+  assert.equal(r.status, 'queued')
+  assert.match(r.public_relays, /shorter than 16 characters/)
+  const long = await g.call('send_message', { to: 'https://0x0.contact/a#0x0-123-4567-8901/0123456789abcdef', content: 'long', wait_seconds: 1 })
+  assert.equal(long.public_relays, undefined)
+})
+
 await test('without the setting nothing goes to the relays', async () => {
   const before = r1.stats.sockets
   const c = await start('c', { ZX0_PUBLIC_RELAYS: '' })
   const { pin } = await c.call('create_pin', {})
   await sleep(2000)
   assert.equal(r1.stats.sockets, before)
-  assert.ok(pin.length < 16)
+  assert.equal(pin.length, 16) // always, since 1.8.1
 })
 
 await test('UDP works too: both ways connect, each message arrives once', async () => {

@@ -65,7 +65,7 @@ async function checkPublic(urls) {
 }
 
 const PUBLIC_ADVICE = {
-  some: 'public relays (ZX0_PUBLIC_RELAYS) can be reached. The other side needs them too, with at least one of these',
+  some: 'public relays (ZX0_PUBLIC_RELAYS) can be reached. The other side needs them too, with at least one of these, and the address must have a 16-character PIN: PINs made before 1.8.1 are shorter, so make a new one',
   none: 'none of the public relays in ZX0_PUBLIC_RELAYS can be reached from here'
 }
 

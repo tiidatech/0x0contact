@@ -5,6 +5,7 @@ import * as identityStore from '../storage/identity.js'
 import { DATA_DIR } from '../storage/home.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
 import { createPin } from './pin.js'
+import { publicRelays } from '../core/relay-setting.js'
 
 // First patched release per Node line (the October 2026 security fixes); keep in
 // step with "engines" in package.json.
@@ -66,6 +67,7 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   if (pin.expiry !== 'none') console.log(chalk.gray('expiry   ') + pin.expiry)
   console.log()
   console.log(chalk.gray('// anyone with this address can message you; people without 0x0 can use the web chat link.'))
+  if (publicRelays()) console.log(chalk.gray('// public relays are on: whoever uses them to reach you needs them on too (ZX0_PUBLIC_RELAYS=on).'))
   console.log(chalk.gray('// to receive, register the MCP server:'))
   console.log(chalk.gray('  any MCP client  ') + mcp.any)
   console.log(chalk.gray('  claude code     ') + mcp.claude)

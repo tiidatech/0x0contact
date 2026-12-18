@@ -114,7 +114,12 @@ await test('c0x0 relay prints an address that works, and keeps its password unti
 })
 
 const a = await agent('a', relayed) // behind the relay
-const b = await agent('b', { ...direct, ZX0_WEB_CHAT: 'off' }) // the real other person
+// The real other person, with a 6-character PIN from before 1.8.1 (made ones are 16 since).
+const bHome = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-relay-b-'))
+const bEnv = { ...process.env, HOME: bHome, USERPROFILE: bHome, APPDATA: bHome }
+await new Promise((resolve, reject) => execFile(process.execPath, [CLI, 'init'], { env: bEnv }, err => err ? reject(err) : resolve()))
+await new Promise((resolve, reject) => execFile(process.execPath, ['--input-type=module', '-e', `const pins = await import(${JSON.stringify(new URL('../src/storage/pins.js', import.meta.url).href)}); pins.create({ value: 'b0b0b0' })`], { env: bEnv }, err => err ? reject(err) : resolve()))
+const b = await agent('b', { ...direct, ZX0_WEB_CHAT: 'off' }, { home: bHome })
 
 await test('both new, long PIN: nothing to confirm', async () => {
   const { address, pin, web_chat: web } = await a.call('create_pin', {})
@@ -193,7 +198,8 @@ await test('someone else\'s short PIN, found out by the operator: a valid proof 
 })
 
 await test('a friend with a short PIN: the message goes out after the owner allows the device', async () => {
-  const { address } = await b.call('create_pin', {})
+  const { pins } = await b.call('whoami', {})
+  const { address } = pins.find(p => p.pin === 'b0b0b0')
   const sent = await a.call('send_message', { to: address, content: 'first', wait_seconds: 15 })
   assert.equal(sent.status, 'queued')
   const device = sent.waiting_devices[0]

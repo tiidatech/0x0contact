@@ -63,7 +63,7 @@ export async function cmdPinRotate(pinValue) {
     process.exit(1)
   }
 
-  const newValue = generatePin(pin.value.length)
+  const newValue = generatePin()
   queueStore.removeByPinId(pin.id)
   pinsStore.rotate(pin.id, newValue)
 

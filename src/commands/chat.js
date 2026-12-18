@@ -148,7 +148,7 @@ export async function cmdChat(theirNumber, pin) {
   swarm.network.settled.then((state) => {
     if (state !== 'no_reply' || activeConn || channelStopped) return
     if (rl) process.stdout.write('\r\x1b[K')
-    for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+    for (const line of swarm.network.lines) console.log(chalk.gray(line))
     if (rl) rl.prompt(true)
   })
 

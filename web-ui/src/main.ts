@@ -86,7 +86,7 @@ const state: State = {
 }
 
 function randomPin() {
-  const bytes = crypto.getRandomValues(new Uint8Array(3))
+  const bytes = crypto.getRandomValues(new Uint8Array(8)) // 16 characters, as the CLI makes them
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
@@ -172,7 +172,7 @@ function buildRequestsItem(pin: PinEntry) {
   return `
     <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-pin-id="${pin.id}">
       <div class="peer-dot"></div>
-      <div class="inbox-pin">${escapeHtml(pin.value)}</div>
+      <div class="inbox-pin" title="${escapeHtml(pin.value)}">${escapeHtml(pin.value)}</div>
       <div class="inbox-info">
         <div class="inbox-label">${escapeHtml(pin.label || '(public)')}</div>
         <div class="inbox-preview">${escapeHtml(preview)}</div>
@@ -195,7 +195,7 @@ function buildInboxItem(pin: PinEntry) {
   return `
     <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-pin-id="${pin.id}">
       <div class="peer-dot ${status === 'connected' ? 'connected' : ''}"></div>
-      <div class="inbox-pin">${escapeHtml(pin.value)}</div>
+      <div class="inbox-pin" title="${escapeHtml(pin.value)}">${escapeHtml(pin.value)}</div>
       <div class="inbox-info">
         <div class="inbox-label">${escapeHtml(pin.label || '(no label)')}</div>
         <div class="inbox-preview">${escapeHtml(preview)}</div>
@@ -219,7 +219,7 @@ function buildContactItem(c: Contact) {
   return `
     <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-contact-id="${c.id}">
       <div class="peer-dot ${status === 'connected' ? 'connected' : ''}"></div>
-      <div class="inbox-pin">${escapeHtml(c.theirPin)}</div>
+      <div class="inbox-pin" title="${escapeHtml(c.theirPin)}">${escapeHtml(c.theirPin)}</div>
       <div class="inbox-info">
         <div class="inbox-label">${escapeHtml(c.label || c.theirNumber)}</div>
         <div class="inbox-preview">${escapeHtml(preview)}</div>

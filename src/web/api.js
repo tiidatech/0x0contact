@@ -6,7 +6,7 @@ import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { createMessage, createFileMessage, createPinMigrate, parseMessage } from '../core/message.js'
 import { createAckSender, createHello, isFrameId, receiveFrame, safeWrite } from '../core/legacy-ack.js'
-import { generatePin } from '../core/pin.js'
+import { generatePin, PIN_LENGTH } from '../core/pin.js'
 import { scheduleAt, parseExpiry } from '../core/expiry.js'
 import { NUMBER_RE, PIN_RE } from '../core/uri.js'
 import { admitPeer } from '../core/peer-gate.js'
@@ -348,7 +348,7 @@ export function createApiHandler(ws) {
           const prevMine = messagesStore.list(pin.value, 1000, pubKeyHex.slice(0, 16)).filter(m => m.isMine)
           let newPin = null
           if (prevMine.length === 0) {
-            const newPinValue = generatePin(pin.value.length)
+            const newPinValue = generatePin()
             newPin = pinsStore.create({ value: newPinValue, label: '', expiry: 'none', expiresAt: null, type: 'direct' })
             queueNotificationSync()
             conn.write(createPinMigrate(senderIdentity.number, newPinValue))
@@ -393,7 +393,8 @@ export function createApiHandler(ws) {
 
       case 'pin.create': {
         const { expiry: exp = 'none', expiresAt = null } = parseExpiry(expiry)
-        const requestedValue = value === undefined || value === null || value === '' ? null : validatePin(value)
+        // A PIN of one's own choosing, if it is as long as made ones (pin.js).
+        const requestedValue = value === undefined || value === null || value === '' ? null : (validatePin(value)?.length === PIN_LENGTH ? value : null)
         if (value !== undefined && value !== null && value !== '' && !requestedValue) return
         const pinValue = requestedValue || generatePin()
         const pin = pinsStore.create({ value: pinValue, label: validateLabel(label), expiry: exp, expiresAt, type: pinType === 'lobby' ? 'lobby' : 'direct' })
@@ -412,7 +413,7 @@ export function createApiHandler(ws) {
         }
         clearPinQueue(pin.id)
         await destroyPinConnections(pin.id)
-        pinsStore.rotate(pin.id, generatePin(pin.value.length))
+        pinsStore.rotate(pin.id, generatePin())
         queueNotificationSync()
         schedulePinExpiry(pinsStore.findById(pinId))
         const rotated = pinsStore.findById(pinId)

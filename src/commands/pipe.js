@@ -122,7 +122,7 @@ export async function cmdPipe(theirNumber, pin) {
   })
 
   swarm.network.settled.then((state) => {
-    if (state === 'no_reply' && !channelStopped) emit({ type: 'error', code: 'NO_UDP', message: NO_UDP_TEXT })
+    if (state === 'no_reply' && !channelStopped) emit({ type: 'error', code: 'NO_UDP', message: swarm.network.text })
   })
 
   // stdin からコマンドを受け取る

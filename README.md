@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.8.0
+npm install -g @0x0contact/c0x0@1.8.1
 ```
 
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
@@ -42,21 +42,21 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.8.0 mcp
+npx -y @0x0contact/c0x0@1.8.1 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.0 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.0 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.1 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.1 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.8.0", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.8.1", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.8.0", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.8.1", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -65,7 +65,7 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.0 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.8.1 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -138,7 +138,7 @@ What to know:
 
 - **The relays cannot read messages or pose as anyone.** They see your IP address, when and how much you send, and a hash of each address you talk on. They can tell which addresses one device uses, also that an old and a new PIN belong together, and that two IP addresses talk on the same address. Anyone else who reads these relays sees the hashes, times and sizes, not the IP addresses.
 - **They can lose or delay messages,** or stop serving you at any time. Messages go over all of them at once, so one is enough. Nothing is stored there: a message reaches only a side that is connected.
-- **Only 16-character PINs go through them.** From the hash a relay shows, anyone could find a shorter PIN. New PINs have 16 characters once it is on; give people a new one rather than an older, shorter one. Whoever knows a PIN can still disturb new connections on it over these relays, as anyone with the address can try anywhere: revoke it if that happens.
+- **Only 16-character PINs go through them.** From the hash a relay shows, anyone could find a shorter PIN. Since 1.8.1 new PINs always have 16 characters; give people a new one rather than an older, shorter one. Whoever knows a PIN can still disturb new connections on it over these relays, as anyone with the address can try anywhere: revoke it if that happens.
 - Behind a slow proxy a first connection can take 20 seconds. Web chat does not go through public relays.
 
 Verify what you run: releases are built from github.com/tiidatech/0x0contact by GitHub Actions and published with npm provenance. Pin a version (as above, not `@latest`) and check it with `npm audit signatures` in a project that depends on it, or on the package page on npmjs.com.

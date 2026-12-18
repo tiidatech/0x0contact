@@ -31,6 +31,17 @@ export const NO_UDP_TEXT = RELAYED
     ? 'No reply over UDP, and none of the public relays in ZX0_PUBLIC_RELAYS can be reached, so nothing can be sent or received. The other side is not necessarily offline. `c0x0 doctor` shows which relays can be reached from here.'
     : 'No reply over UDP since start. 0x0 needs outbound UDP, and this environment seems to block it (common in sandboxes and behind HTTP-only proxies), so nothing can be sent or received from here, web chat included. The other side is not necessarily offline. Ask your owner to allow outbound UDP, or to run `c0x0 mcp --http` or `c0x0 relay` on their own machine and connect you to it; `c0x0 doctor` checks this network.'
 
+// The address someone gave has a PIN shorter than 16 characters: public relays never carry those
+// (pin-proof.js), so with UDP blocked it cannot go out from here.
+export const SHORT_PIN_LINES = [
+  '// this address has a PIN shorter than 16 characters. public relays do not carry those, and UDP gets no reply here',
+  '// ask for an address with a 16-character PIN (made with 0x0 1.8.1 or later, or with public relays on)'
+]
+export const SHORT_PIN_TEXT = 'This address has a PIN shorter than 16 characters. Public relays (ZX0_PUBLIC_RELAYS) never carry those, and UDP gets no reply here, so it cannot go out from here until UDP works. Ask the other side for an address with a 16-character PIN (made with 0x0 1.8.1 or later, or with public relays on).'
+
+// For a queued message to such an address, when we cannot tell whether UDP is the problem.
+export const SHORT_PIN_NOTE = 'This address has a PIN shorter than 16 characters, which public relays (ZX0_PUBLIC_RELAYS) never carry: it can go out over UDP only. If UDP is blocked here, ask the other side for an address with a 16-character PIN (made with 0x0 1.8.1 or later, or with public relays on).'
+
 // A public relay can take 20 s to open behind a slow proxy.
 export const PUBLIC_TIMEOUT_MS = 45_000
 

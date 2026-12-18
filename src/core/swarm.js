@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import Hyperswarm from 'hyperswarm'
 import * as peerSecret from '../storage/peer-secret.js'
 import { startWebHost } from './webrtc-host.js'
-import { watchNetwork, PUBLIC_TIMEOUT_MS } from './network-check.js'
+import { watchNetwork, PUBLIC_TIMEOUT_MS, NO_UDP_LINES, NO_UDP_TEXT, SHORT_PIN_LINES, SHORT_PIN_TEXT } from './network-check.js'
 import { createProof, readProof } from './pin-proof.js'
 import { openSwarm } from './shared-node.js'
 import { relayUrl, publicRelays } from './relay-setting.js'
@@ -23,8 +23,12 @@ export function createSwarm(topic, proof, { own = false } = {}) {
   if (!relayUrl()) swarm.on('connection', conn => { conn.sendProof = () => conn.write(createProof(proof, conn)) })
   // Only on 16-character PINs: from the address a relay shows, anyone could find a shorter one.
   const relays = proof.strong ? publicRelays() : null
+  // Someone else's short PIN, with public relays on: say why, if UDP does not answer.
+  const shortPin = !own && !proof.strong && !!publicRelays()
   if (relays) swarm = new BothSwarm([swarm, new PublicSwarm({ seed, relays, own, prepare: (conn, ready) => exchangeProofs(conn, proof, ready) })])
   swarm.network = watchNetwork(swarm, relays ? { timeoutMs: PUBLIC_TIMEOUT_MS } : undefined)
+  swarm.network.lines = shortPin ? SHORT_PIN_LINES : NO_UDP_LINES
+  swarm.network.text = shortPin ? SHORT_PIN_TEXT : NO_UDP_TEXT
   return swarm
 }
 

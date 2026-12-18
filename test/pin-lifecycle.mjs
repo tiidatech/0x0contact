@@ -79,7 +79,7 @@ function active(pin, now = Date.now()) {
     (pin.expiresAt === null || pin.expiresAt === undefined || pin.expiresAt > now)
 }
 
-function generatePin(length = 6) {
+function generatePin(length = 16) {
   generated += 1
   return (0xdead00 + generated).toString(16).padStart(length, '0').slice(-length)
 }
@@ -336,7 +336,7 @@ const stubs = {
   '../core/channel.js': { channelSecret },
   '../core/pin-proof.js': { pinProof: () => null },
   '../core/message.js': { createMessage, createFileMessage, createPinMigrate, parseMessage },
-  '../core/pin.js': { generatePin },
+  '../core/pin.js': { generatePin, PIN_LENGTH: 16 },
   '../core/expiry.js': { scheduleAt, DURATION_RE, parseExpiry },
   '../core/uri.js': uri,
   '../core/identity.js': { generateNumber: () => '0x0-999-9999-9999' },
@@ -433,10 +433,16 @@ console.log('\n── API PIN lifecycle integration')
 
 await test('pin.create saves and returns the requested display value', async () => {
   const ws = await setup()
-  await ws.receive({ cmd: 'pin.create', value: 'a1b2c3', type: 'direct' })
+  await ws.receive({ cmd: 'pin.create', value: 'a1b2c3d4e5f60718', type: 'direct' })
   const created = events(ws, 'pin.created')[0]?.data
-  assert.equal(created?.value, 'a1b2c3')
-  assert.equal(pinsStore.findById(created.id)?.value, 'a1b2c3')
+  assert.equal(created?.value, 'a1b2c3d4e5f60718')
+  assert.equal(pinsStore.findById(created.id)?.value, 'a1b2c3d4e5f60718')
+})
+
+await test('pin.create refuses a requested value shorter than 16 characters', async () => {
+  const ws = await setup()
+  await ws.receive({ cmd: 'pin.create', value: 'a1b2c3', type: 'direct' })
+  assert.equal(events(ws, 'pin.created').length, 0)
 })
 
 await test('lobby revoke destroys the swarm and rejects later data', async () => {
