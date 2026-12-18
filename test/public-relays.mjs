@@ -13,13 +13,18 @@ import { fileURLToPath } from 'url'
 import createTestnet from 'hyperdht/testnet.js'
 import { startAgent } from './mcp-client.mjs'
 import { PublicSwarm, Pipe, seal, unseal } from '../src/public-relays/swarm.js'
-import { checkUrl } from '../src/public-relays/nostr.js'
+import { checkUrl, Relay } from '../src/public-relays/nostr.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 let failed = 0
 async function test(name, fn) {
   const t = Date.now()
   try { await fn(); console.log(`  ✓ ${name} (${Date.now() - t} ms)`) } catch (e) { failed++; console.log(`  ✗ ${name}\n    ${e.stack}`) }
+}
+async function within(promise, what, ms) {
+  let timer
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${what}`)), ms) })
+  try { return await Promise.race([promise, late]) } finally { clearTimeout(timer) }
 }
 async function until(check, what, ms = 20_000) {
   const end = Date.now() + ms
@@ -172,6 +177,44 @@ await test('all places taken by open connections: the quietest one makes room', 
   assert.deepEqual(closed, [0])
   assert.equal(guests.size, 15)
   s.destroy()
+})
+
+await test('a relay that says we send too much gets nothing from us for a while', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+  await new Promise(resolve => wss.once('listening', resolve))
+  let events = 0
+  wss.on('connection', socket => socket.on('message', raw => {
+    const m = JSON.parse(raw)
+    if (m[0] === 'EVENT') { events++; socket.send(JSON.stringify(['OK', m[1].id, false, 'rate-limited: slow down'])) }
+  }))
+  const relay = new Relay(`ws://127.0.0.1:${wss.address().port}`)
+  await until(() => relay.ready, 'the relay')
+  assert.equal(relay.send({ id: 'a' }), true)
+  await until(() => events === 1 && relay.quietUntil > Date.now(), 'the refusal')
+  assert.equal(relay.send({ id: 'b' }), false)
+  assert.ok(relay.quietUntil - Date.now() > 25_000)
+  relay.close()
+  for (const c of wss.clients) c.terminate()
+  wss.close()
+})
+
+await test('a relay that ends our subscription is asked again', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+  await new Promise(resolve => wss.once('listening', resolve))
+  let reqs = 0
+  wss.on('connection', socket => socket.on('message', raw => {
+    const m = JSON.parse(raw)
+    if (m[0] !== 'REQ') return
+    socket.send(JSON.stringify(++reqs === 1 ? ['CLOSED', m[1], 'error: too many subscriptions'] : ['EOSE', m[1]]))
+  }))
+  const relay = new Relay(`ws://127.0.0.1:${wss.address().port}`)
+  const heard = relay.listen('a'.repeat(64), () => {})
+  await until(() => reqs === 1, 'the first request')
+  await within(heard, 'asked again after 20 s', 30_000)
+  assert.equal(reqs, 2)
+  relay.close()
+  for (const c of wss.clients) c.terminate()
+  wss.close()
 })
 
 await test('two peers talk over two relays; the same Noise keys as the usual way', async () => {

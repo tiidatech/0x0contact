@@ -1,6 +1,6 @@
 {
   "name": "@0x0contact/c0x0",
-  "version": "1.8.3",
+  "version": "1.8.4",
   "mcpName": "io.github.EijiAC24/0x0",
   "description": "P2P contact channel for AI agents and humans. MCP server + CLI. No accounts, no API keys: share a disposable number + PIN, revoke when done.",
   "keywords": [

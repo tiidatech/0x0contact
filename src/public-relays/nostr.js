@@ -15,6 +15,13 @@ const MAX_MESSAGE_BYTES = 128 * 1024 // an event of ours is about 33 kB
 const MAX_EVENTS_PER_S = 2_000
 const MAX_INBOXES = 512 // per relay: a REQ each
 const PING_MS = 25_000
+// Nothing heard (not even a pong) for this long: the connection is dead without saying so, as after
+// a machine slept or changed networks. Closed and made again.
+const STALE_MS = 70_000
+// A relay that says we send too much (OK false, "rate-limited"): nothing goes there for a while,
+// longer each time it says so again, so that its limit is not made to last. Others carry it.
+const QUIET_MS = [30_000, 60_000, 120_000, 300_000]
+const RESUBSCRIBE_MS = 20_000 // a relay that ended one of our subscriptions (CLOSED) is asked again
 const OPEN_MS = 45_000 // proxy (30 s) and handshake together
 
 const hex = bytes => Buffer.from(bytes).toString('hex')
@@ -54,6 +61,8 @@ export class Relay extends EventEmitter {
     this.renewMs = null // when known: how long a connection may live here (some proxies cut them)
     this.ws = null
     this.sockets = new Set()
+    this.quietUntil = 0
+    this.quietStep = 0
     this._open()
   }
 
@@ -76,7 +85,13 @@ export class Relay extends EventEmitter {
     let count = 0
     const late = setTimeout(() => ws.terminate(), OPEN_MS + 5_000)
     late.unref?.()
-    const beat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping() }, PING_MS)
+    ws.heard = Date.now()
+    const beat = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      if (Date.now() - ws.heard > STALE_MS) return ws.terminate()
+      ws.ping()
+    }, PING_MS)
+    ws.on('pong', () => { ws.heard = Date.now() })
     beat.unref?.()
     ws.on('error', () => {})
     ws.on('unexpected-response', () => ws.terminate())
@@ -84,6 +99,7 @@ export class Relay extends EventEmitter {
       clearTimeout(late)
       if (this.closed) return ws.terminate()
       opened = Date.now()
+      ws.heard = opened
       this.lastOpenMs = opened - started
       const old = this.ws
       this.ws = ws
@@ -95,6 +111,7 @@ export class Relay extends EventEmitter {
       if (this.renewMs) renew = setTimeout(() => { if (!this.closed && this.ws === ws) this._open(true) }, Math.max(5_000, this.renewMs - this.lastOpenMs - 5_000))
     })
     ws.on('message', (data, binary) => {
+      ws.heard = Date.now()
       if (binary || ws !== this.ws) return
       const now = Math.floor(Date.now() / 1000)
       if (now !== second) { second = now; count = 0 }
@@ -102,10 +119,12 @@ export class Relay extends EventEmitter {
       let m
       try { m = JSON.parse(data) } catch { return }
       if (!Array.isArray(m) || typeof m[1] !== 'string') return
+      if (m[0] === 'OK') return this._answered(m[2] === true, m[3])
       const listeners = this.inboxes.get(m[1])
       if (!listeners) return
       if (m[0] === 'EVENT' && m[2] && typeof m[2].content === 'string') for (const onevent of [...listeners.keys()]) onevent(m[2].content)
       else if (m[0] === 'EOSE') { listeners.passing = true; for (const heard of [...listeners.values()]) heard() }
+      else if (m[0] === 'CLOSED') this._askLater(m[1])
     })
     ws.on('close', () => {
       this.sockets.delete(ws)
@@ -161,7 +180,27 @@ export class Relay extends EventEmitter {
     this._send(['CLOSE', inbox])
   }
 
-  send(e) { return this._send(['EVENT', e]) }
+  _answered(ok, reason) {
+    if (ok) { this.quietStep = 0; return }
+    if (!/rate.?limit|slow down|too (many|fast)/i.test(String(reason ?? ''))) return
+    if (Date.now() < this.quietUntil) return
+    this.quietUntil = Date.now() + QUIET_MS[Math.min(this.quietStep++, QUIET_MS.length - 1)]
+  }
+
+  _askLater(inbox) {
+    const listeners = this.inboxes.get(inbox)
+    if (!listeners || listeners.again) return
+    listeners.again = setTimeout(() => {
+      listeners.again = null
+      if (this.inboxes.get(inbox) === listeners && this.ready) this._ask(inbox)
+    }, RESUBSCRIBE_MS)
+    listeners.again.unref?.()
+  }
+
+  send(e) {
+    if (Date.now() < this.quietUntil) return false
+    return this._send(['EVENT', e])
+  }
   close() {
     this.closed = true
     for (const ws of this.sockets) ws.terminate()

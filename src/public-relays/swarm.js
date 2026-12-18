@@ -264,11 +264,15 @@ export class PublicSwarm extends EventEmitter {
   _line(inbox, onevent) {
     const seen = new Seen()
     const heard = (content) => { if (!this.destroyed && seen.first(content)) onevent(content) }
+    const listening = this.relays.map(r => r.listen(inbox, heard))
     const line = {
-      ready: Promise.any(this.relays.map(r => r.listen(inbox, heard).then(ok => ok || Promise.reject(new Error('full'))))).catch(() => false),
-      send: (to, content) => {
+      ready: Promise.any(listening.map(p => p.then(ok => ok || Promise.reject(new Error('full'))))).catch(() => false),
+      // Each relay once it listens here, with the relay.
+      each: (fn) => listening.forEach((p, i) => p.then(ok => { if (ok) fn(this.relays[i]) })),
+      // to: every relay, or only the one given.
+      send: (to, content, only = null) => {
         const e = event(to, content)
-        for (const r of this.relays) r.send(e)
+        for (const r of only ? [only] : this.relays) r.send(e)
       },
       close: () => {
         for (const r of this.relays) r.forget(inbox, heard)
@@ -436,7 +440,7 @@ export class PublicSwarm extends EventEmitter {
         const frame = unseal(answer.key, inbox, reply.sealed)
         if (frame && !frame.head.hello) answer.pipe.receive(frame)
       })
-      const hello = () => line.send(host, seal(key, host, { n: 0, from: inbox, e: mine.pub, t: Date.now() }))
+      const hello = (only) => line.send(host, seal(key, host, { n: 0, from: inbox, e: mine.pub, t: Date.now() }), only)
       const end = () => {
         if (attempt.closed) return
         attempt.closed = true
@@ -454,7 +458,11 @@ export class PublicSwarm extends EventEmitter {
       let giveUp = null
       await line.ready
       if (stopped || this.destroyed) return end()
+      const had = new Set(this.relays.filter(r => r.ready))
       hello()
+      // The first hello went only to the relays already open; one that drops it (one that limits
+      // senders) would cost a whole resend. Each relay that comes later gets it at once.
+      line.each(r => { if (!had.has(r) && !opened && !attempt.closed) hello(r) })
       again = setInterval(() => { if (!opened) hello() }, RESEND_MS) // until someone answers
       again.unref?.()
       giveUp = setTimeout(() => { if (!opened) end() }, Math.max(wait, 20_000))
