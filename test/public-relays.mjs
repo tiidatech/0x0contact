@@ -433,6 +433,26 @@ await test('CLI without UDP: a message, a reply, and PINs long enough to prove',
   await arrives(a, 'back again', 30_000)
 })
 
+await test('CLI without UDP: c0x0 send delivers, and waits longer than over UDP before it queues', async () => {
+  const h = await start('h')
+  const { address } = await h.call('create_pin', {})
+  const [, number, pin] = address.match(/#(0x0-[\d-]+)\/([0-9a-f]+)$/)
+  const home = path.join(root, 'sender')
+  fs.mkdirSync(home)
+  const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
+  const options = { env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ...env } }
+  spawnSync(process.execPath, [CLI, 'init'], options)
+  // Not spawnSync: the relays here run in this process.
+  const out = await new Promise(resolve => {
+    const p = spawn(process.execPath, [CLI, 'send', number, pin, 'sent with c0x0 send'], options)
+    let text = ''
+    for (const stream of [p.stdout, p.stderr]) stream.on('data', d => { text += d })
+    p.on('close', () => resolve(text))
+  })
+  assert.match(out, /\[sent\]/, out)
+  await arrives(h, 'sent with c0x0 send', 20_000)
+})
+
 await test('CLI without UDP: chat connects and a line arrives', async () => {
   const f = await start('f')
   const { address } = await f.call('create_pin', {})

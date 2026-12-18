@@ -4,13 +4,15 @@ import { createSwarm, keepLooking } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { createMessage } from '../core/message.js'
-import { NO_UDP_LINES } from '../core/network-check.js'
+import { publicRelays } from '../core/relay-setting.js'
 import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
 import * as identityStore from '../storage/identity.js'
 import * as queueStore from '../storage/queue.js'
 import { openChatHistory } from './chat-history.js'
 
-const TTL = 10_000 // 10秒で接続タイムアウト
+// How long to look for the peer before the message is queued. Public relays take longer: a phone
+// that just came to the front answered after 13 s, and behind a slow proxy a relay takes up to 20 s.
+const TTL = publicRelays() ? 45_000 : 10_000
 const FLUSH_TIMEOUT = 3_000
 
 export async function cmdSend(theirNumber, pin, content) {
