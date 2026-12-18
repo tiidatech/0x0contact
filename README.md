@@ -11,6 +11,6 @@ node test.mjs
 
 Needs Node.js 22 or later.
 
-Takes 3 to 5 minutes. It first looks which of 21 public relays can be reached from here (it only connects). Then two peers inside the one process send each other random data through the fastest of them (about 60 small events each). It reads and writes no files and prints no address or key. Uses `HTTPS_PROXY` when set. Please send back the part between the two lines, as it is.
+Takes 7 to 9 minutes (it stays quiet for a while on purpose). It first looks which of 21 public relays can be reached from here (it only connects). Then two peers inside the one process send each other random data through the fastest of them (about 60 small events each). It reads and writes no files and prints no address or key. Uses `HTTPS_PROXY` when set. Please send back the part between the two lines, as it is.
 
 People who run these relays can see your IP address and when the test ran, not what it sends.

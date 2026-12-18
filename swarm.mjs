@@ -10,7 +10,8 @@ import { Duplex } from 'streamx'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { Relay, event } from './nostr.mjs'
 
-const CHUNK = 24 * 1024, GATHER_MS = 40, RESEND_MS = 4_000, DEAD_MS = 30_000, QUIET_MS = 60_000, WINDOW = 16
+// A new connection to a relay can take 20 s behind a proxy (Muse), so the other side may need that long.
+const CHUNK = 24 * 1024, GATHER_MS = 40, RESEND_MS = 4_000, DEAD_MS = 60_000, QUIET_MS = 60_000, WINDOW = 16
 const DIAL_MS = [0, 4_000, 8_000, 15_000, 30_000, 60_000]
 const h = (topic, what) => crypto.createHash('sha256').update(`0x0-public-relay-v1:${what}:`).update(topic).digest()
 export const stats = { sent: 0, bytes: 0, resent: 0 }
@@ -38,11 +39,17 @@ class Pipe {
   }
   cut () { if (!this.gather) return; const all = Buffer.concat(this.gather); this.gather = null; for (let i = 0; i < all.length; i += CHUNK) this.put({}, all.subarray(i, i + CHUNK)) }
   put (o, data) { this.queue.push([o, data]); this.pump() }
-  pump () { while (this.queue.length && this.unacked.size < WINDOW) { const [o, data] = this.queue.shift(), f = { ...o, n: this.next++ }; this.unacked.set(f.n, { f, data, at: Date.now() }); this.send(f, data) } }
+  pump () { while (this.queue.length && this.unacked.size < WINDOW) { const [o, data] = this.queue.shift(), f = { ...o, n: this.next++ }; this.unacked.set(f.n, { f, data, at: Date.now(), first: Date.now() }); this.send(f, data) } }
   send (f, data) { this.said = Date.now(); clearTimeout(this.ackT); this.ackT = null; this.emit({ ...f, a: this.seen }, data) }
+  // A relay is back: what was sent while it was away was lost there.
+  again () { for (const u of this.unacked.values()) u.at = 0 }
+
   tick () {
     const now = Date.now()
-    if (this.unacked.size && now - this.heard > DEAD_MS) return this.stream.destroy()
+    // Gone: something waits for an answer since DEAD_MS, and nothing came back meanwhile. (Not "nothing
+    // heard for DEAD_MS": after a quiet minute that would end a line that is fine.)
+    const oldest = this.unacked.values().next().value
+    if (oldest && now - oldest.first > DEAD_MS && this.heard < oldest.first) return this.stream.destroy()
     for (const u of this.unacked.values()) if (now - u.at > RESEND_MS) { u.at = now; stats.resent++; this.send(u.f, u.data) }
     if (now - this.said > QUIET_MS) this.put({ ping: 1 }) // also finds out that the other side is gone
   }
@@ -65,7 +72,8 @@ export class PublicSwarm extends EventEmitter {
     this.dht = { stats: { requests: { responses: 0 } } }
     // One connection per relay for everything: a new one can take long behind a proxy.
     this.relays = relays.map(host => new Relay('wss://' + host))
-    for (const r of this.relays) r.on('ready', () => { this.dht.stats.requests.responses++ })
+    for (const r of this.relays) r.on('ready', () => { this.dht.stats.requests.responses++; for (const p of this.pipes) p.again() })
+    this.pipes = new Set()
   }
   // Listens on `inbox` at every relay; send() puts one event on all of them.
   _line (inbox, key, onframe) {
@@ -80,6 +88,8 @@ export class PublicSwarm extends EventEmitter {
     return line
   }
   _take (initiator, pipe) {
+    this.pipes.add(pipe)
+    pipe.stream.once('close', () => this.pipes.delete(pipe))
     const noise = new NoiseSecretStream(initiator, pipe.stream, { keyPair: this.keyPair })
     noise.on('error', () => {}); this.conns.add(noise); noise.on('close', () => { this.conns.delete(noise); pipe.stream.destroy() })
     const late = setTimeout(() => noise.destroy(), DEAD_MS)

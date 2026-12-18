@@ -31,21 +31,37 @@ export class Relay extends EventEmitter {
     this.ready = false
     this.drops = 0
     this.retry = 1000
+    this.lastOpenMs = 0
+    this.renewMs = null // when known: how long a connection may live here (some proxies cut them)
     this._open()
   }
 
-  _open () {
+  // Opens a connection. The first one, one after a loss, or (renewing) one that takes over from the
+  // current one before that is cut: then the old one is closed once the new one listens.
+  _open (renewing = false) {
     const agent = proxyAgent(new URL(this.url))
-    const ws = this.ws = new WebSocket(this.url, { agent, handshakeTimeout: 10_000, maxPayload: 1 << 20 })
+    const ws = new WebSocket(this.url, { agent, handshakeTimeout: 10_000, maxPayload: 1 << 20 })
+    if (!renewing) this.ws = ws
+    const started = Date.now()
+    let opened = 0
+    let renew = null
     const beat = setInterval(() => { if (ws.readyState === 1) ws.ping() }, 25_000)
-    ws.on('error', err => this.emit('problem', err.message))
-    ws.on('unexpected-response', (_, res) => { this.emit('problem', `HTTP ${res.statusCode}`); ws.terminate() })
+    ws.on('error', err => { if (ws === this.ws) this.emit('problem', err.message) })
+    ws.on('unexpected-response', (_, res) => { if (ws === this.ws) this.emit('problem', `HTTP ${res.statusCode}`); ws.terminate() })
     ws.on('open', () => {
+      if (this.closed) return ws.terminate()
+      opened = Date.now()
+      this.lastOpenMs = opened - started
       this.retry = 1000
-      this.openMs ??= Date.now() - this.from
-      this.ready = true
+      this.openMs ??= opened - this.from
+      const old = this.ws
+      this.ws = ws
       for (const inbox of this.inboxes.keys()) this._ask(inbox)
-      this.emit('ready')
+      if (renewing && old !== ws) { old.retired = true; setTimeout(() => old.close(), 3_000) }
+      this.ready = true
+      if (!renewing) this.emit('ready')
+      // Take over before this one is cut, with time to open the next.
+      if (this.renewMs) renew = setTimeout(() => { if (!this.closed && this.ws === ws) this._open(true) }, Math.max(5_000, this.renewMs - this.lastOpenMs - 5_000))
     })
     ws.on('message', data => {
       let m
@@ -58,8 +74,12 @@ export class Relay extends EventEmitter {
     ws.on('close', () => {
       agent?.giveUp()
       clearInterval(beat)
+      clearTimeout(renew)
+      if (this.closed || ws.retired || ws !== this.ws) return
+      // Cut after a while without our doing: probably a limit, so it will happen again.
+      if (opened && Date.now() - opened > 20_000) this.renewMs = Math.min(this.renewMs ?? Infinity, Date.now() - opened)
       this.ready = false
-      if (this.closed) return
+      this.emit('down')
       this.drops++
       setTimeout(() => { if (!this.closed) this._open() }, this.retry)
       this.retry = Math.min(this.retry * 2, 60_000)

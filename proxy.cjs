@@ -5,9 +5,9 @@ const tls = require('tls')
 
 // An HTTPS_PROXY that only does CONNECT, as agent sandboxes have. Only for wss://: the proxy would
 // read the password otherwise.
-const PROXY_TIMEOUT_MS = 10_000
+const PROXY_TIMEOUT_MS = 30_000 // Muse took up to 18 s to open one
 
-function proxyAgent ({ protocol, hostname: target }) {
+function proxyAgent ({ protocol, hostname: target }, timeoutMs = PROXY_TIMEOUT_MS) {
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
   const except = (process.env.NO_PROXY || process.env.no_proxy || '').split(',').map(name => name.trim().replace(/^\*?\./, '').replace(/:\d+$/, '')).filter(Boolean)
   if (protocol !== 'wss:' || !proxy || except.some(name => name === '*' || target === name || target.endsWith(`.${name}`))) return undefined
@@ -20,7 +20,7 @@ function proxyAgent ({ protocol, hostname: target }) {
   agent.createConnection = (options, callback) => {
     const request = http.request({ host: hostname, port, method: 'CONNECT', path: `${options.host}:${options.port}`, headers, agent: false })
     // Without an answer the WebSocket would wait for ever: its own timeout starts with a socket.
-    const late = setTimeout(() => request.destroy(new Error('the proxy did not answer')), PROXY_TIMEOUT_MS)
+    const late = setTimeout(() => request.destroy(new Error('the proxy did not answer')), timeoutMs)
     request.once('error', (err) => { clearTimeout(late); callback(err) })
     request.once('close', () => clearTimeout(late))
     agent.giveUp = () => request.destroy()

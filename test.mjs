@@ -16,7 +16,7 @@ const within = (promise, ms) => Promise.race([promise, sleep(ms).then(() => null
 const lines = []
 const say = line => { lines.push(line); console.log(line) }
 
-say('0x0 public relay test 0.0.2')
+say('0x0 public relay test 0.0.3')
 say(`node ${process.version}, ${process.platform} ${process.arch}, proxy ${process.env.HTTPS_PROXY || process.env.https_proxy ? 'set' : 'not set'}`)
 
 // 1. Which can be reached? Connects and sends nothing. Three at a time, as a proxy may limit them.
@@ -65,7 +65,13 @@ else {
   const since = () => `${Date.now() - from} ms`
   const [a, b] = [0, 1].map(() => new PublicSwarm({ seed: crypto.randomBytes(32), relays }))
   const times = []
-  for (const [name, side] of [['first', a], ['second', b]]) for (const relay of side.relays) relay.once('ready', () => times.push(`${name} side ${relay.url.slice(6)} ${relay.openMs} ms`))
+  const drops = []
+  for (const [name, side] of [['first', a], ['second', b]]) for (const relay of side.relays) {
+    relay.once('ready', () => times.push(`${name} side ${relay.url.slice(6)} ${relay.openMs} ms`))
+    let up = 0
+    relay.on('ready', () => { up = Date.now() })
+    relay.on('down', () => { if (up) drops.push(Math.round((Date.now() - up) / 1000)) })
+  }
   let heard = () => {}
   let connections = 0
   let got = 0
@@ -92,6 +98,10 @@ else {
     console.log('(quiet for 100 seconds...)')
     await sleep(100_000)
     say(`after 100 quiet seconds: ${await echo(200)} ms, connections ${connections}, sent again ${stats.resent}`)
+    console.log('(quiet for 200 seconds more...)')
+    await sleep(200_000)
+    say(`after 200 more: ${await echo(200)} ms, connections ${connections}, sent again ${stats.resent}`)
+    say(`relay connections lost and made again: ${drops.length}${drops.length ? `, after ${[...new Set(drops)].sort((x, y) => x - y).join(', ')} s` : ''}`)
   }
   await Promise.all([a.destroy(), b.destroy()])
 }

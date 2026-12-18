@@ -1,6 +1,6 @@
 {
   "name": "0x0-public-relay-test",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Checks whether 0x0 could work from here over public Nostr relays. An experiment, not 0x0 itself.",
   "type": "module",
   "license": "MIT",
