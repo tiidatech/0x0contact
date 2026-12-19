@@ -17,6 +17,7 @@ import * as peerNames from '../storage/peer-names.js'
 import * as pushCaps from '../storage/push-caps.js'
 import { myName } from '../storage/profile.js'
 import { admitRequester, receiveMessage } from './chat.js'
+import { openEngine } from './send.js'
 
 export async function cmdListen({ pin: pinFilter } = {}) {
   const identity = identityStore.load()
@@ -29,12 +30,20 @@ export async function cmdListen({ pin: pinFilter } = {}) {
     ? [pinsStore.findByValue(pinFilter)].filter(Boolean)
     : pinsStore.getActive()
 
-  if (pins.length === 0) {
+  // The contacts talked to lately are waited for too (unless one PIN was asked for): someone we
+  // reached on their address can only answer while we are there, as `c0x0 pipe` is.
+  const contacts = pinFilter ? null : await listenContacts()
+
+  if (pins.length === 0 && !contacts?.recent.length) {
     console.log(chalk.gray('// no active pins'))
+    await contacts?.engine.shutdown().catch(() => {})
     process.exit(0)
   }
 
-  console.log(chalk.gray(`// listening on ${pins.length} pin(s)...`))
+  const count = contacts?.recent.length
+    ? `${pins.length} pin(s) and ${contacts.recent.length} contact(s)`
+    : `${pins.length} pin(s)`
+  console.log(chalk.gray(`// listening on ${count}...`))
   console.log(chalk.gray('// ctrl+c to stop'))
   console.log()
 
@@ -156,8 +165,8 @@ export async function cmdListen({ pin: pinFilter } = {}) {
     network ??= swarm.network
   }
 
-  network.onRecovered(() => console.log(chalk.gray('// network reached. listening')))
-  network.settled.then((state) => {
+  network?.onRecovered(() => console.log(chalk.gray('// network reached. listening')))
+  network?.settled.then((state) => {
     if (state === 'no_reply') for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
   })
 
@@ -165,6 +174,26 @@ export async function cmdListen({ pin: pinFilter } = {}) {
     console.log()
     console.log(chalk.gray('// stopping...'))
     for (const stop of stopPinListeners) await stop()
+    await contacts?.engine.shutdown().catch(() => {})
     process.exit(0)
   })
+}
+
+// The engine of `0x0 web` and `c0x0 mcp` (src/web/api.js) waits for the contacts: receipts, their
+// name, their phone's way to be woken and what was queued for them all work as there.
+async function listenContacts() {
+  const { engine, channel } = openEngine()
+  const recent = await engine.listenContacts()
+  channel.on('event', (event) => {
+    if (event.event !== 'contact.message.received') return
+    const contact = contactsStore.findById(event.contactId)
+    if (!contact) return
+    const time = new Date(event.data?.timestamp || Date.now()).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+    // As on a PIN: the name they gave themselves is shown next to their address and device code.
+    const key = event.peer?.key
+    const label = `[${contact.label || `${contact.theirNumber}/${contact.theirPin}`}]` +
+      (event.claimedName && key ? ` ~${event.claimedName} (${deviceCode(key)})` : '')
+    console.log(chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(event.data?.content ?? ''))
+  })
+  return { engine, recent }
 }

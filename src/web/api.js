@@ -55,6 +55,11 @@ function unrefTimer(fn, ms) {
 // After a contact's connection dropped or another device answered, look again: these waits, then
 // the last one repeated, until the known device is connected.
 const LOOKUP_MS = [2000, 5000, 15_000, 30_000, 60_000, 120_000, 300_000]
+// A contact this process keeps waiting for (listenAll) is looked for at least this often, so a
+// message they leave while we are not connected arrives within about this long.
+const WAITING_LOOKUP_MAX_MS = 60_000
+// listenAll keeps waiting for contacts talked to (or added) within this long.
+const RECENT_CONTACT_MS = 30 * 24 * 60 * 60_000
 
 // A phone already woken for the messages waiting for it is not woken again for them for this long.
 const REWAKE_MS = 60 * 60_000
@@ -892,16 +897,18 @@ export function createApiHandler(ws) {
     })
   }
 
-  async function openContactConnection(contact) {
+  // `waiting`: this process stays for them (listenAll), so it is also announced on their address:
+  // their phone, which holds what it has for us, finds us there, as with `c0x0 pipe`.
+  async function openContactConnection(contact, { waiting = false } = {}) {
     const topic = channelSecret(contact.theirNumber, contact.theirPin)
     const swarm = createSwarm(topic, pinProof(contact.theirNumber, contact.theirPin))
-    const entry = { swarm, conn: null, channelId: topic.toString('hex'), sender: contactSender(contact), lookups: 0, lookupTimer: null }
+    const entry = { swarm, conn: null, channelId: topic.toString('hex'), sender: contactSender(contact), lookups: 0, lookupTimer: null, waiting }
     contactConnections.set(contact.id, entry)
     const target = { contactId: contact.id }
 
     sendStatus(target, entry.channelId, 'connecting')
 
-    entry.discovery = swarm.join(topic, { server: false, client: true })
+    entry.discovery = swarm.join(topic, { server: waiting, client: true })
 
     swarm.on('connection', (conn, peerInfo) => {
       conn.on('error', () => {})
@@ -974,12 +981,13 @@ export function createApiHandler(ws) {
   // without a word (we are the device they turned away) does not start the waits over.
   function scheduleLookup(contactId, entry) {
     if (entry.lookupTimer || entry.conn) return
-    const wait = LOOKUP_MS[Math.min(entry.lookups, LOOKUP_MS.length - 1)]
+    const step = LOOKUP_MS[Math.min(entry.lookups, LOOKUP_MS.length - 1)]
+    const wait = entry.waiting ? Math.min(step, WAITING_LOOKUP_MAX_MS) : step
     entry.lookups++
     entry.lookupTimer = unrefTimer(() => {
       entry.lookupTimer = null
       if (contactConnections.get(contactId) !== entry || entry.conn) return
-      Promise.resolve(entry.discovery?.refresh({ client: true, server: false })).catch(() => {})
+      Promise.resolve(entry.discovery?.refresh({ client: true, server: entry.waiting })).catch(() => {})
       scheduleLookup(contactId, entry)
     }, wait)
   }
@@ -1102,9 +1110,33 @@ export function createApiHandler(ws) {
     return claimedName(pinSeenKey(pin), key ?? directEntry({ pinId })?.peer?.key)
   }
 
-  // Receive on every active PIN (the web UI on connect, the MCP server on start).
+  // Receive on every active PIN, and from the contacts talked to lately: someone we reached on
+  // their address can only answer while we are there too (the web UI on connect, the MCP server
+  // on start, `c0x0 listen`).
   function listenAll() {
-    return Promise.all(pinsStore.getActive().map(pin => listen(pin).catch(() => {})))
+    return Promise.all([
+      ...pinsStore.getActive().map(pin => listen(pin).catch(() => {})),
+      listenContacts()
+    ])
+  }
+
+  // Wait for every contact talked to or added within RECENT_CONTACT_MS; returns those contacts.
+  // Not my own addresses (my PINs are listened on), nor a device whose address is unknown.
+  async function listenContacts(now = Date.now()) {
+    const me = identityStore.load()
+    const recent = contactsStore.loadAll().filter((c) => {
+      if (!validateNumber(c.theirNumber) || !validatePin(c.theirPin) || c.theirNumber === me?.number) return false
+      const msgs = messagesStore.listContact(c.id)
+      const last = Math.max(c.createdAt || 0, msgs[msgs.length - 1]?.timestamp || 0)
+      return now - last <= RECENT_CONTACT_MS
+    })
+    for (const contact of recent) {
+      const entry = contactConnections.get(contact.id)
+      if (entry?.waiting) continue
+      if (entry) await closeContactConnection(contact.id)
+      await openContactConnection(contact, { waiting: true }).catch(() => {})
+    }
+    return recent
   }
 
   // Join a PIN's topic (once per PIN value) so peers can reach it.
@@ -1141,6 +1173,6 @@ export function createApiHandler(ws) {
   }
 
   // In-process callers (the MCP server) drive the same engine without a WebSocket.
-  return { dispatch, shutdown, listen, listenAll, announced, networkState, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
+  return { dispatch, shutdown, listen, listenAll, listenContacts, announced, networkState, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
 }
 

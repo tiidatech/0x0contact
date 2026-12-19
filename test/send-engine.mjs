@@ -199,6 +199,36 @@ try {
     assert.match(first.out, /queued for delivery/, first.out)
     assert.ok(first.ms < 30_000, `${first.ms} ms`)
   })
+
+  await test('listen waits for a contact: their answer arrives without sending again', async () => {
+    const d = await agent('d')
+    const { address } = await d.call('create_pin', {})
+    const [number, pin] = split(address)
+    const listener = cliHome('listener')
+    listener.sync('name', 'listening cli')
+    const first = await listener.run('send', number, pin, 'are you there?')
+    assert.strictEqual(first.code, 0, first.out)
+    const got = (await arrives(d, 'are you there?')).find(m => m.content === 'are you there?')
+
+    const options = { env: { ...process.env, HOME: listener.dir, USERPROFILE: listener.dir, APPDATA: listener.dir, ...env } }
+    delete options.env.ZX0_HOME
+    const p = spawn(process.execPath, [CLI, 'listen'], options)
+    cleanup.push(() => p.kill('SIGKILL'))
+    let out = ''
+    for (const stream of [p.stdout, p.stderr]) stream.on('data', d => { out += d })
+    const until = async (re, ms) => {
+      const end = Date.now() + ms
+      while (!re.test(out) && Date.now() < end) await sleep(200)
+      assert.match(out, re)
+    }
+    await until(/pin\(s\) and 1 contact\(s\)/, 10_000)
+
+    const sent = await d.call('send_message', { ...got.reply_with, content: 'yes, here', wait_seconds: 30 })
+    assert.strictEqual(sent.status, 'delivered', JSON.stringify(sent))
+    await until(/yes, here/, 10_000)
+    assert.match(out, /~agent|\[0x0-/, out)
+    p.kill('SIGINT')
+  })
 } finally {
   for (const name of [...agents.keys()]) await stopAgent(name).catch(() => {})
   for (const fn of cleanup.reverse()) await Promise.resolve().then(fn).catch(() => {})
