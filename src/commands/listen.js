@@ -18,11 +18,16 @@ import * as pushCaps from '../storage/push-caps.js'
 import { myName } from '../storage/profile.js'
 import { admitRequester, receiveMessage } from './chat.js'
 import { openEngine } from './send.js'
+import { createReporter } from './listen-report.js'
 
-export async function cmdListen({ pin: pinFilter } = {}) {
+export async function cmdListen({ pin: pinFilter, json = false, exec = null } = {}) {
+  // Each message as a line for people, or as JSON (--json), and to a command of the user's (--exec).
+  const report = createReporter({ json, exec })
+  // With --json, stdout carries only the messages; the // lines go to stderr.
+  const note = json ? line => process.stderr.write(line + '\n') : line => console.log(chalk.gray(line))
   const identity = identityStore.load()
   if (!identity) {
-    console.log(chalk.gray('// not initialized. run: 0x0 init'))
+    note('// not initialized. run: 0x0 init')
     process.exit(1)
   }
 
@@ -32,10 +37,10 @@ export async function cmdListen({ pin: pinFilter } = {}) {
 
   // The contacts talked to lately are waited for too (unless one PIN was asked for): someone we
   // reached on their address can only answer while we are there, as `c0x0 pipe` is.
-  const contacts = pinFilter ? null : await listenContacts()
+  const contacts = pinFilter ? null : await listenContacts(report)
 
   if (pins.length === 0 && !contacts?.recent.length) {
-    console.log(chalk.gray('// no active pins'))
+    note('// no active pins')
     await contacts?.engine.shutdown().catch(() => {})
     process.exit(0)
   }
@@ -43,9 +48,9 @@ export async function cmdListen({ pin: pinFilter } = {}) {
   const count = contacts?.recent.length
     ? `${pins.length} pin(s) and ${contacts.recent.length} contact(s)`
     : `${pins.length} pin(s)`
-  console.log(chalk.gray(`// listening on ${count}...`))
-  console.log(chalk.gray('// ctrl+c to stop'))
-  console.log()
+  note(`// listening on ${count}...`)
+  note('// ctrl+c to stop')
+  if (!json) console.log()
 
   const stopPinListeners = []
   let network = null // every PIN is on the same network, so the first one speaks for all
@@ -86,7 +91,7 @@ export async function cmdListen({ pin: pinFilter } = {}) {
         const { peer, rejected } = admitPeer({ channelId: topic.toString('hex'), conn, peerInfo })
         if (rejected && !turnedAway.has(rejected)) {
           turnedAway.add(rejected)
-          console.log(chalk.gray(`// [${pin.label || pin.value}] another device is waiting. check with them, then allow it in: 0x0 web`))
+          note(`// [${pin.label || pin.value}] another device is waiting. check with them, then allow it in: 0x0 web`)
         }
         if (!peer) return
       }
@@ -147,7 +152,19 @@ export async function cmdListen({ pin: pinFilter } = {}) {
           const label = (pin.label ? `[${pin.label}]` : `[${pin.value}]`) +
             (name ? ` ~${name} (${deviceCode(pubKeyHex)})` : '')
           const display = msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`
-          console.log(chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(display))
+          report({
+            line: chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(display),
+            event: {
+              type: msg.type,
+              via: isLobby ? 'public_pin' : 'pin',
+              pin: pin.value,
+              pin_label: pin.label || '',
+              ...(name ? { claimed_name: name } : {}),
+              ...(pubKeyHex ? { device: deviceCode(pubKeyHex) } : {}),
+              ...(msg.type === 'message' ? { content: msg.content } : { filename: msg.filename || 'file', mime_type: msg.mimeType || null }),
+              received_at: new Date().toISOString()
+            }
+          })
         }
         // A message is ACKed once stored, and a resend of one already stored is only ACKed
         // again (ADR 0010). Files are stored as they come, without a receipt (as in the engine).
@@ -165,14 +182,14 @@ export async function cmdListen({ pin: pinFilter } = {}) {
     network ??= swarm.network
   }
 
-  network?.onRecovered(() => console.log(chalk.gray('// network reached. listening')))
+  network?.onRecovered(() => note('// network reached. listening'))
   network?.settled.then((state) => {
-    if (state === 'no_reply') for (const line of NO_UDP_LINES) console.log(chalk.gray(line))
+    if (state === 'no_reply') for (const line of NO_UDP_LINES) note(line)
   })
 
   process.on('SIGINT', async () => {
-    console.log()
-    console.log(chalk.gray('// stopping...'))
+    if (!json) console.log()
+    note('// stopping...')
     for (const stop of stopPinListeners) await stop()
     await contacts?.engine.shutdown().catch(() => {})
     process.exit(0)
@@ -181,7 +198,7 @@ export async function cmdListen({ pin: pinFilter } = {}) {
 
 // The engine of `0x0 web` and `c0x0 mcp` (src/web/api.js) waits for the contacts: receipts, their
 // name, their phone's way to be woken and what was queued for them all work as there.
-async function listenContacts() {
+async function listenContacts(report) {
   const { engine, channel } = openEngine()
   const recent = await engine.listenContacts()
   channel.on('event', (event) => {
@@ -193,7 +210,19 @@ async function listenContacts() {
     const key = event.peer?.key
     const label = `[${contact.label || `${contact.theirNumber}/${contact.theirPin}`}]` +
       (event.claimedName && key ? ` ~${event.claimedName} (${deviceCode(key)})` : '')
-    console.log(chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(event.data?.content ?? ''))
+    report({
+      line: chalk.gray(`[${time}] ${label} `) + chalk.hex('#aaaaaa')(event.data?.content ?? ''),
+      event: {
+        type: 'message',
+        via: 'contact',
+        from: `${contact.theirNumber}/${contact.theirPin}`,
+        contact_label: contact.label || '',
+        ...(event.claimedName ? { claimed_name: event.claimedName } : {}),
+        ...(key ? { device: deviceCode(key) } : {}),
+        content: event.data?.content ?? '',
+        received_at: new Date(event.data?.timestamp || Date.now()).toISOString()
+      }
+    })
   })
   return { engine, recent }
 }

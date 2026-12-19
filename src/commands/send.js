@@ -149,7 +149,7 @@ export async function cmdSend(theirNumber, pin, content) {
     }
     if (woke && !wokeSaid) {
       wokeSaid = true
-      say('// woke their phone. waiting up to 45 s')
+      say('// notified their phone. waiting up to 45 s for them to open 0x0')
       deadline = Math.max(deadline, started + WOKEN_TTL)
     }
     if (!wakeChecked && Date.now() >= wakeAt) {
@@ -178,6 +178,10 @@ export async function cmdSend(theirNumber, pin, content) {
     gray('// peer offline. queued for delivery (TTL: 72h)')
     for (const line of network) gray(line)
   }
+  // A notification wakes the person, not the app: the message goes when they open 0x0 while
+  // this machine is there for them.
+  if (wokeSaid) gray('// it goes when they open 0x0 while c0x0 listen runs here')
+  else gray('// c0x0 listen sends it when they are back (it looks for them every minute)')
   gray('// 0x0 queue  — to see pending messages')
   return close(engine, 0)
 

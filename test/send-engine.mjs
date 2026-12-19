@@ -189,7 +189,7 @@ try {
       stranger.run('send', '0x0-555-0000-0302', crypto.randomBytes(8).toString('hex'), 'hello stranger')
     ])
     assert.strictEqual(woken.code, 0, woken.out)
-    assert.match(woken.out, /woke their phone\. waiting up to 45 s/, woken.out)
+    assert.match(woken.out, /notified their phone\. waiting up to 45 s for them to open 0x0/, woken.out)
     assert.match(woken.out, /queued for delivery/, woken.out)
     assert.ok(woken.ms >= 40_000, `waited ${woken.ms} ms for the woken phone`)
     const notifies = requests.slice(before).filter(r => r.url === '/v3/notify')
@@ -228,6 +228,36 @@ try {
     await until(/yes, here/, 10_000)
     assert.match(out, /~agent|\[0x0-/, out)
     p.kill('SIGINT')
+    await new Promise(resolve => p.once('exit', resolve))
+
+    // --json: one object a line on stdout, the // lines on stderr; --exec: a command of the user's
+    // gets the same object on stdin, the message never in its command line.
+    const hook = path.join(listener.dir, 'hook.jsonl')
+    const q = spawn(process.execPath, [CLI, 'listen', '--json', '--exec', `cat >> "${hook}"; echo "$ZX0_EVENT" >> "${hook}.env"`], options)
+    cleanup.push(() => q.kill('SIGKILL'))
+    let stdout = ''
+    let stderr = ''
+    q.stdout.on('data', d => { stdout += d })
+    q.stderr.on('data', d => { stderr += d })
+    const end = Date.now() + 10_000
+    while (!/contact\(s\)/.test(stderr) && Date.now() < end) await sleep(200)
+    assert.match(stderr, /pin\(s\) and 1 contact\(s\)/, stderr)
+    const tricky = 'again; $(touch pwned) `id` "quoted"'
+    const again = await d.call('send_message', { ...got.reply_with, content: tricky, wait_seconds: 30 })
+    assert.strictEqual(again.status, 'delivered', JSON.stringify(again))
+    const until2 = Date.now() + 10_000
+    while (!(fs.existsSync(hook) && fs.readFileSync(hook, 'utf8').includes('pwned')) && Date.now() < until2) await sleep(200)
+    const lines = stdout.split('\n').filter(Boolean)
+    assert.ok(lines.length >= 1 && lines.every(l => { try { JSON.parse(l); return true } catch { return false } }), stdout)
+    const event = JSON.parse(lines.at(-1))
+    assert.strictEqual(event.content, tricky)
+    assert.strictEqual(event.via, 'contact')
+    assert.strictEqual(event.from, `${number}/${pin}`)
+    assert.strictEqual(JSON.parse(fs.readFileSync(hook, 'utf8').trim().split('\n').at(-1)).content, tricky)
+    assert.strictEqual(fs.readFileSync(`${hook}.env`, 'utf8').trim(), 'message')
+    assert.strictEqual(fs.existsSync(path.join(listener.dir, 'pwned')), false)
+    assert.strictEqual(fs.existsSync('pwned'), false)
+    q.kill('SIGINT')
   })
 } finally {
   for (const name of [...agents.keys()]) await stopAgent(name).catch(() => {})

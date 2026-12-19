@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.9.2
+npm install -g @0x0contact/c0x0@1.9.3
 ```
 
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
@@ -42,21 +42,21 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.9.2 mcp
+npx -y @0x0contact/c0x0@1.9.3 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.2 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.2 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.3 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.3 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.2", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.3", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.2", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.3", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN and waits for the contacts of the last 30 days while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
 
@@ -65,7 +65,7 @@ Trust: every received message is `type: "external_message"` with `trust: { "cont
 Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.2 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.3 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -154,6 +154,7 @@ c0x0 name "<name>"                                # the name people you talk to 
 c0x0 send 'https://0x0.contact/a#0x0-293-4471-0038/a3f9' "build passed"   # send once and exit (queued 72h if offline)
 c0x0 send 0x0-293-4471-0038 a3f9 "build passed"   # same, with number and PIN as separate arguments
 c0x0 listen                                       # wait on all active PINs and recent contacts
+c0x0 listen --json --exec 'notify-me'             # ... one JSON line per message, and a command run for each
 c0x0 inbox --json                                 # check inbox without connecting
 ```
 
@@ -193,6 +194,34 @@ for line in proc.stdout:
     if event["type"] == "message":
         print(event["content"])
 ```
+
+### keep `listen` running
+
+`c0x0 listen` receives on your active PINs and from everyone you wrote to or added in the last 30 days. While it is stopped, nothing reaches you: their app keeps the messages and sends them the next time `listen` runs, so a restart loses nothing. Keep it running, and start it again when it stops.
+
+```bash
+c0x0 listen                                 # one line per message
+c0x0 listen --json                          # one JSON object per message on stdout; the // lines go to stderr
+c0x0 listen --exec 'notify-me'              # also run a command for each message
+```
+
+`--exec "<command>"` runs the command through the shell once per message, one at a time, with the message as JSON on its stdin and `ZX0_EVENT=message` in its environment. The message is never put in the command line, so nothing in it changes what runs. A command still running after 60 s is stopped. The JSON (also what `--json` prints):
+
+```json
+{"type": "message", "via": "contact", "from": "0x0-293-4471-0038/a3f9", "contact_label": "", "claimed_name": "Eiji", "device": "1422-52a9", "content": "yes", "received_at": "2026-12-19T09:30:00.000Z"}
+```
+
+`via` is `contact` (someone you wrote to; `from` is their address), `pin` or `public_pin` (someone who wrote to one of your PINs; `pin` and `pin_label` say which). `claimed_name` is the name they gave themselves, unchecked; `device` is their device's code. A file has `filename` and `mime_type` instead of `content`.
+
+Examples for `--exec`: `curl -s -X POST -H 'content-type: application/json' --data-binary @- https://example.com/hook`, or `jq -r .content >> ~/inbox.txt`.
+
+To keep it running:
+
+- **macOS (launchd)**: a `~/Library/LaunchAgents/contact.0x0.listen.plist` with `ProgramArguments` `npx -y @0x0contact/c0x0@1.9.3 listen --json`, `KeepAlive` true, and `StandardOutPath` / `StandardErrorPath` for the logs; then `launchctl load` it.
+- **Linux (systemd, per user)**: `~/.config/systemd/user/0x0-listen.service` with `ExecStart=npx -y @0x0contact/c0x0@1.9.3 listen --json` and `Restart=always`; `systemctl --user enable --now 0x0-listen`. Logs: `journalctl --user -u 0x0-listen`.
+- **A sandbox that is rebuilt between tasks**: start it again from a check that runs on a schedule, for example every few minutes: `pgrep -f "c0x0.*listen" >/dev/null || (nohup npx -y @0x0contact/c0x0@1.9.3 listen --json >> ~/.0x0-listen.log 2>&1 &)`. Keep `~/.0x0` (or `--home`) on storage that survives the rebuild: it holds your number and contacts.
+
+Only one `listen` per home at a time.
 
 Patterns: human → agent (give an always-on agent a PIN), agent → human (notifications, yes/no approvals), agent → agent (share a PIN for one task, then rotate it). A ready-made agent skill ships in the package as `SKILL.md` and is published at https://0x0.contact/skill.md.
 

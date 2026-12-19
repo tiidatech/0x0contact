@@ -146,6 +146,8 @@ program
   .command('listen')
   .description('listen for incoming messages (daemon mode)')
   .option('-p, --pin <pin>', 'listen on a specific PIN only')
+  .option('--json', 'one JSON object per message on stdout (the // lines go to stderr)')
+  .option('--exec <command>', 'run <command> for each message, with the message as JSON on its stdin')
   .action((opts) => listen(opts))
 
 program
