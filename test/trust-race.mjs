@@ -35,7 +35,10 @@ if (process.argv[2] === 'worker') {
     while (!fs.existsSync(path.join(dir, `go-${round}`))) {} // spin: start as close together as possible
     let result
     try { result = { value: ops[op](...args) ?? null } } catch (error) { result = { error: error.code || error.message } }
-    fs.writeFileSync(path.join(dir, `done-${round}-${name}`), JSON.stringify(result))
+    // Written whole, then renamed into place: the parent starts reading as soon as the file exists.
+    const done = path.join(dir, `done-${round}-${name}`)
+    fs.writeFileSync(`${done}.tmp`, JSON.stringify(result))
+    fs.renameSync(`${done}.tmp`, done)
   }
   process.exit(0)
 }
