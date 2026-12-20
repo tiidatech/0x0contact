@@ -278,9 +278,14 @@ try {
   })
 
   await test('pipe: a message their side did not confirm is told as queued and stays in the queue', async () => {
-    const listen = a.start('listen', '--pin', pin)
-    await until(() => /listening/.test(listen.out), 'listening')
-    const theirs = b.start('pipe', a.number, pin)
+    // Homes of its own: a process of an earlier test still running for `a` (a slow CI runner)
+    // would confirm the message on the same address.
+    const o = cliUser('unconfirmed-owner')
+    const v = cliUser('unconfirmed-visitor')
+    const opin = o.sync('pin', 'new', '-l', 'unconfirmed').stdout.match(/pin\s+([0-9a-f]{16})/)[1]
+    const listen = o.start('listen', '--pin', opin)
+    await until(() => /listening/.test(listen.out + listen.err), 'listening')
+    const theirs = v.start('pipe', o.number, opin)
     await until(() => /"connected"/.test(theirs.out), 'connected')
     listen.proc.kill('SIGKILL')
     await listen.exited
@@ -291,7 +296,7 @@ try {
     const events = theirs.events()
     assert.ok(!events.some(e => e.type === 'sent' && e.content === 'nobody confirms this'), theirs.out)
     assert.ok(events.some(e => e.type === 'queued' && e.content === 'nobody confirms this'), theirs.out)
-    assert.match(b.sync('queue').stdout, /nobody confirms this/)
+    assert.match(v.sync('queue').stdout, /nobody confirms this/)
   })
 
   // --exec runs once for every message this home received: also for what `send` received while
