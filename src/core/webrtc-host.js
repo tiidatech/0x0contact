@@ -3,6 +3,7 @@ import WebSocket from 'ws'
 import { relayUrl } from './relay-setting.js'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { dataChannelStream } from './datachannel-stream.js'
+import { webChatProof } from './pin-proof.js'
 
 export const SIGNAL_URL = process.env.ZX0_SIGNAL_URL || 'wss://signal.0x0.contact'
 const ICE_SERVERS = [{ urls: 'stun:stun.cloudflare.com:3478' }]
@@ -20,7 +21,9 @@ export function roomId (topic) {
 // number and PIN), bound to this session's handshake hash. The room id is only a
 // hash of the topic, so without this anyone who saw a room id (the signaling
 // service included) could connect without the PIN. The web chat page computes
-// the same value (webchat/src/client.mjs).
+// the same value (webchat/src/client.mjs). This is version 1, from pages before
+// version 2 (pin-proof.js webChatProof), which is keyed with another hash of number
+// and PIN and so also proves the PIN to whoever has seen the topic.
 export function channelProof (topic, role, handshakeHash) {
   return crypto.createHmac('sha256', topic).update(`0x0-webrtc-v1:${role}`).update(handshakeHash).digest()
 }
@@ -46,7 +49,8 @@ export function signChallenge (room, nonce, secretKey) {
 // Off behind a relay: it needs UDP, and a browser cannot prove that it knows the PIN (pin-proof.js).
 export const webChatEnabled = () => process.env.ZX0_WEB_CHAT !== 'off' && !relayUrl()
 
-export function startWebHost ({ topic, keyPair, onConnection, signalUrl = SIGNAL_URL, rtc = loadRtc }) {
+// `proof`: pinProof(number, pin) of the channel, for version 2 of the page's proof.
+export function startWebHost ({ topic, keyPair, proof, onConnection, signalUrl = SIGNAL_URL, rtc = loadRtc }) {
   if (!webChatEnabled()) return { close () {} }
   const room = roomId(topic)
   const peers = new Map() // guest id -> { pc, open, timer }
@@ -141,10 +145,19 @@ export function startWebHost ({ topic, keyPair, onConnection, signalUrl = SIGNAL
       if (!ok || closed || peers.get(from) !== peer) return noise.destroy()
       // The guest's first frame must prove it knows the PIN; nothing reaches the
       // engine before that. (HANDSHAKE_TIMEOUT_MS drops a guest that never sends it.)
-      const expected = channelProof(topic, 'guest', noise.handshakeHash)
-      noise.once('data', (proof) => {
-        if (proof.byteLength !== expected.byteLength || !crypto.timingSafeEqual(proof, expected)) return noise.destroy()
-        noise.write(channelProof(topic, 'host', noise.handshakeHash))
+      // Version 2 counts as a proof of the PIN for the peer gate (peer-gate.js), as on
+      // a Hyperswarm connection; version 1 does not. The answer is in the guest's version.
+      const hash = noise.handshakeHash
+      noise.once('data', (data) => {
+        const same = (expected) => data.byteLength === expected.byteLength && crypto.timingSafeEqual(data, expected)
+        const version = proof && same(webChatProof(proof, 'guest', hash)) ? 2 : same(channelProof(topic, 'guest', hash)) ? 1 : 0
+        if (!version) return noise.destroy()
+        noise.write(version === 2 ? webChatProof(proof, 'host', hash) : channelProof(topic, 'host', hash))
+        noise.sendProof = () => {}
+        noise.viaRelay = false
+        noise.pinStrong = !!proof?.strong
+        noise.proof = version === 2 ? (proof.strong ? 'proven' : 'weak') : 'none'
+        noise.proven = noise.proof === 'proven'
         peer.open = true
         clearTimeout(peer.timer)
         onConnection(noise)

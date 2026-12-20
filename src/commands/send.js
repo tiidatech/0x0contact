@@ -5,8 +5,8 @@ import { createApiHandler } from '../web/api.js'
 import { STRONG_PIN } from '../core/pin-proof.js'
 import { publicRelays, relayUrl } from '../core/relay-setting.js'
 import { addressTag, redactEvent } from '../core/redact.js'
-import { NO_UDP_LINES, SHORT_PIN_LINES, UNMARKED_LINES } from '../core/network-check.js'
-import { PEER_REFUSED } from '../core/peer-gate.js'
+import { NO_UDP_LINES, SHORT_PIN_LINES, UNMARKED_LINES, networkNotPermitted } from '../core/network-check.js'
+import { PEER_REFUSED, PEER_UNPROVEN } from '../core/peer-gate.js'
 import { PUSH_CAP } from '../core/push-cap.js'
 import { pushSendingEnabled } from '../core/push-notify.js'
 import * as identityStore from '../storage/identity.js'
@@ -91,7 +91,7 @@ export function nothingFoundReason(engine, pin, contact) {
   if (unmarked(engine, contact)) return 'relays_only_unmarked'
   if (engine.networkState() === 'no_reply') {
     if (pin.length < STRONG_PIN && publicRelays()) return 'short_pin_no_relays'
-    return relayUrl() ? 'relay_unreachable' : 'no_udp'
+    return relayUrl() ? 'relay_unreachable' : networkNotPermitted() ? 'network_not_permitted' : 'no_udp'
   }
   return 'peer_offline'
 }
@@ -243,7 +243,9 @@ export async function cmdSend(theirNumber, pin, content, { relays, json = false,
 
   // Another device than the known one answered and got nothing. The known one may still answer.
   let refusedTimer = null
+  let unproven = false // no device was known there, and the one that answered did not prove the PIN
   channel.on('event', event => {
+    if (event.event === 'peer.waiting' && event.contactId === contact.id && event.first) unproven = true
     if (event.event === 'peer.waiting' && event.contactId === contact.id && !refusedTimer && !engine.isConnected(target)) {
       refusedTimer = setTimeout(() => { refusedTimer = 'expired' }, REFUSED_GRACE_MS)
     }
@@ -317,7 +319,7 @@ export async function cmdSend(theirNumber, pin, content, { relays, json = false,
     }
     if (Date.now() >= deadline && !(refusedTimer && refusedTimer !== 'expired')) break
     // Nothing to wait for: say so now rather than after the whole wait.
-    if (!connectedOnce && !state.woke && unmarked(engine, contact)) break
+    if (!connectedOnce && !state.woke && (unmarked(engine, contact) || networkNotPermitted())) break
     await sleep(TICK_MS)
   }
 
@@ -354,6 +356,8 @@ export async function cmdSend(theirNumber, pin, content, { relays, json = false,
   // Neither sent nor kept: whoever runs this knows exactly what happened.
   async function notSent(localId) {
     if (localId) queueStore.remove(localId)
-    return done(1, 'not_sent', 'untrusted', [`// not sent: ${PEER_REFUSED}`, '// check with them, then allow it in: c0x0 web'])
+    return done(1, 'not_sent', 'untrusted', unproven
+      ? [`// not sent: ${PEER_UNPROVEN}`, '// check with them, then allow it: c0x0 web']
+      : [`// not sent: ${PEER_REFUSED}`, '// check with them, then allow it in: c0x0 web'])
   }
 }

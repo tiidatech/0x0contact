@@ -1,32 +1,38 @@
 import crypto from 'crypto'
 import Hyperswarm from 'hyperswarm'
+import './net-init.js' // before any DHT node: a sandbox may refuse to watch network interfaces
 import * as peerSecret from '../storage/peer-secret.js'
 import { startWebHost } from './webrtc-host.js'
 import { watchNetwork, PUBLIC_TIMEOUT_MS, NO_UDP_LINES, NO_UDP_TEXT, SHORT_PIN_LINES, SHORT_PIN_TEXT } from './network-check.js'
-import { createProof, readProof } from './pin-proof.js'
+import { classifyProof, createProof } from './pin-proof.js'
 import { openSwarm } from './shared-node.js'
 import { relayUrl, publicRelays } from './relay-setting.js'
 import { PublicSwarm } from '../public-relays/swarm.js'
 import { EventEmitter } from 'events'
+import { paceIncoming, frameSize } from './receive-limits.js'
 import relayClient from '../relay/client.cjs'
 
 // One swarm per channel, with a key derived from this device's secret and the
 // channel topic: stable across restarts (so peers can pin it) but different on
 // every channel (so PINs cannot be linked by key). They share one DHT node, so one port.
-// `proof` is pinProof(number, pin) of the channel. Its connections have sendProof(), for the
-// moment the peer is admitted. Through a relay the proofs were exchanged before the swarm hands
-// the connection over, and `conn.proven` says whether the peer's counts (peer-gate.js).
+// `proof` is pinProof(number, pin) of the channel. On every connection, direct or through a
+// relay, the proofs are exchanged before the swarm hands it over (exchangeProofs), and
+// `conn.proof` says what the peer's showed (peer-gate.js decides with it).
 // own: the topic is one of this device's PINs (it listens there); otherwise someone else's (it dials).
 export function createSwarm(topic, proof, { own = false } = {}) {
   const seed = crypto.createHmac('sha256', peerSecret.load()).update(topic).digest()
-  let swarm = relayUrl() ? relayed(seed, proof) : openSwarm({ seed, ...testBootstrap() })
-  if (!relayUrl()) swarm.on('connection', conn => { conn.sendProof = () => conn.write(createProof(proof, conn)) })
+  // A connection the other side closed before its first frame: most likely it did not let us in
+  // (pipe says so). Told as 'closed-before-proof' on the swarm returned.
+  const early = conn => swarm.emit('closed-before-proof', conn)
+  let swarm = relayUrl() ? relayed(seed, proof, early) : proveFirst(openSwarm({ seed, ...testBootstrap() }), proof, early)
   // Only on 16-character PINs: from the address a relay shows, anyone could find a shorter one.
   const relays = proof.strong ? publicRelays() : null
   // Someone else's short PIN, with public relays on: say why, if UDP does not answer.
   const shortPin = !own && !proof.strong && !!publicRelays()
   const usual = swarm
-  if (relays) swarm = new BothSwarm([swarm, new PublicSwarm({ seed, relays, own, prepare: (conn, ready) => exchangeProofs(conn, proof, ready) })])
+  if (relays) swarm = new BothSwarm([swarm, new PublicSwarm({ seed, relays, own, prepare: (conn, ready) => exchangeProofs(conn, proof, ready, { viaRelay: true, onEarlyClose: early }) })])
+  // Before any command's handlers: every device is read at a bounded pace (receive-limits.js).
+  swarm.on('connection', conn => paceIncoming(conn))
   swarm.network = watchNetwork(swarm, relays ? { timeoutMs: PUBLIC_TIMEOUT_MS } : undefined)
   // The usual way alone: with public relays on, whether only they get through from here.
   swarm.usual = relays && !relayUrl() ? watchNetwork(usual) : swarm.network
@@ -69,32 +75,80 @@ class BothSwarm extends EventEmitter {
 }
 
 // For networks that block UDP: the DHT node is in a relay (ADR 0014).
-function relayed(seed, proof) {
-  return new relayClient.RelaySwarm(Hyperswarm, { seed, url: relayUrl(), prepare: (conn, ready) => exchangeProofs(conn, proof, ready) })
+function relayed(seed, proof, onEarlyClose) {
+  const prepare = (conn, ready, peerInfo) => exchangeProofs(conn, proof, ready, { viaRelay: true, peerInfo, onEarlyClose })
+  return new relayClient.RelaySwarm(Hyperswarm, { seed, url: relayUrl(), prepare })
+}
+
+// A direct connection is handed over (Hyperswarm's 'connection') only after the proofs, as
+// through a relay. The swarm itself stays as it is (keepAnnounced, shared-node.js).
+function proveFirst(swarm, proof, onEarlyClose) {
+  const emit = swarm.emit.bind(swarm)
+  swarm.emit = (event, ...args) => {
+    if (event !== 'connection') return emit(event, ...args)
+    const [conn, peerInfo] = args
+    exchangeProofs(conn, proof, () => emit('connection', conn, peerInfo), { peerInfo, onEarlyClose })
+    return true
+  }
+  return swarm
 }
 
 // Long enough for a slow line. Older versions say hello at once, so only silent ones wait it out.
 const PROOF_TIMEOUT_MS = 5_000
+const MAX_PROOF_BYTES = 4096
+// A device that sent a false proof may try again after this.
+const BAN_MS = 60_000
 
-// Sends our proof and reads the peer's first frame; sets conn.proven and calls ready(), in the
-// same tick, so no later frame is missed. A first frame that is not a proof is put back, for a
-// known device of an older version.
-function exchangeProofs(conn, proof, ready) {
-  const settle = (proven) => {
+// Sends our proof, before anything else, and reads the peer's first frame. Sets on conn:
+//   proof: 'proven' (a valid proof on a long PIN), 'weak' (valid, short PIN), 'none' (the first
+//          frame was something else, as from versions up to 1.6, or nothing came in time) or
+//          'bad' (a proof frame that is false: made up, from another connection, or ours sent
+//          back). A bad one is closed here and never handed over.
+//   proven: proof === 'proven'. viaRelay: it came through a relay (own or public).
+//   pinStrong: the PIN is long enough for a proof to count.
+// ready() runs in the same tick, so no later frame is missed. A first frame that is not a proof
+// is put back for the handler. Versions 1.7 to 1.9.5 (and the apps from build 21) send their
+// proof only after they let us in, which they do on ours, so both ways meet. Our proof is out,
+// so sendProof() has nothing left to do. onEarlyClose(conn): it closed before the peer's first frame.
+export function exchangeProofs(conn, proof, ready, { viaRelay = false, peerInfo, onEarlyClose } = {}) {
+  conn.sendProof = () => {}
+  conn.viaRelay = viaRelay
+  conn.pinStrong = proof.strong
+  let settled = false
+  const settle = (result) => {
+    if (settled) return
+    settled = true
     clearTimeout(timer)
     conn.off('data', onData)
-    conn.proven = proven && proof.strong
+    conn.proof = result
+    conn.proven = result === 'proven'
+    if (result === 'bad') {
+      if (peerInfo?.ban) {
+        peerInfo.ban(true)
+        setTimeout(() => peerInfo.ban(false), BAN_MS).unref?.()
+      }
+      conn.destroy()
+      return
+    }
+    if (conn.destroyed) return
+    // Kept until the handler reads: what came after the proof waits for it.
+    conn.pause?.()
     ready()
   }
   const onData = (data) => {
-    const result = readProof(proof, conn, data)
+    // A proof is about 120 bytes; a larger first frame is not parsed as one (parseMessage bounds it).
+    const result = frameSize(data) > MAX_PROOF_BYTES ? 'other' : classifyProof(proof, conn, data)
     if (result === 'other') conn.unshift(data)
-    settle(result === 'proof')
+    settle(result === 'other' ? 'none' : result)
   }
-  const timer = setTimeout(() => settle(false), PROOF_TIMEOUT_MS)
+  const timer = setTimeout(() => settle('none'), PROOF_TIMEOUT_MS)
   conn.on('error', () => {})
   conn.on('data', onData)
-  conn.once('close', () => clearTimeout(timer))
+  conn.once('close', () => {
+    if (!settled) onEarlyClose?.(conn)
+    settled = true
+    clearTimeout(timer)
+  })
   conn.write(createProof(proof, conn))
 }
 
@@ -163,7 +217,7 @@ function testBootstrap() {
 export function openChannel(topic, proof, onConnection) {
   const swarm = createSwarm(topic, proof, { own: true })
   swarm.on('connection', onConnection)
-  const web = startWebHost({ topic, keyPair: swarm.keyPair, onConnection })
+  const web = startWebHost({ topic, keyPair: swarm.keyPair, proof, onConnection: (conn, info) => onConnection(paceIncoming(conn), info) })
   const destroySwarm = swarm.destroy.bind(swarm)
   swarm.destroy = () => { web.close(); return destroySwarm() }
   return swarm

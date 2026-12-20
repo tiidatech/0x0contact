@@ -127,7 +127,8 @@ try {
     const key = 'b2305ef6381778ed' + 'cd'.repeat(24)
     const id = '0f0e0d0c-0b0a-4908-8706-050403020100'
     const event = pinMessageEvent({ pin: { type: 'lobby', value: 'd53b000000000000', label: '' }, msg: { type: 'message', content: 'hi', id }, pubKeyHex: key })
-    assert.deepStrictEqual([event.id, event.via, event.device, event.key], [id, 'public_pin', 'b230-5ef6', 'b2305ef6381778ed'])
+    assert.deepStrictEqual([event.sender_id, event.via, event.device, event.key], [id, 'public_pin', 'b230-5ef6', 'b2305ef6381778ed'])
+    assert.match(event.id, /^[0-9a-f]{32}$/, 'the sender\'s id scoped to the PIN and device (exec-ids.mjs)')
     const direct = pinMessageEvent({ pin: { type: 'direct', value: '7f97000000000000', label: '' }, msg: { type: 'message', content: 'hi' }, pubKeyHex: key })
     assert.equal(direct.key, undefined)
     assert.match(direct.id, /^[0-9a-f-]{36}$/, 'an id of its own when the message has none')

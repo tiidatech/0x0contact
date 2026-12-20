@@ -20,6 +20,7 @@ import { createAck, createHello } from '../src/core/legacy-ack.js'
 import { createMessage } from '../src/core/message.js'
 import { createPushCapFrame } from '../src/core/push-cap.js'
 import { createNameFrame } from '../src/core/peer-name.js'
+import { createProof, pinProof } from '../src/core/pin-proof.js'
 import { startAgent } from './mcp-client.mjs'
 
 const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
@@ -86,7 +87,8 @@ async function namedAgent(who, name) {
 // By default it listens at an address of its own; `client` dials one instead (my PIN).
 // `dropFirst`: the first message is not ACKed, the connection is closed instead. `older`: a
 // version without hello and receipts. `later`: join() is called by the test (its key is known first).
-async function phone(topic, { name, cap, client = false, dropFirst = false, older = false, later = false, say = [] } = {}) {
+// `proof`: pinProof of the address, sent first as 0x0 does (a new device on a 16-character PIN must).
+async function phone(topic, { name, cap, client = false, dropFirst = false, older = false, later = false, say = [], proof } = {}) {
   const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap })
   const frames = []
   const conns = []
@@ -96,6 +98,7 @@ async function phone(topic, { name, cap, client = false, dropFirst = false, olde
     conns.push(conn)
     conn.on('error', () => {})
     conn.on('close', () => { closed++ })
+    if (proof) conn.write(createProof(proof, conn))
     if (!older) conn.write(createHello())
     if (name) conn.write(createNameFrame(name))
     for (const content of say) conn.write(createMessage(content, randomUUID()))
@@ -103,6 +106,7 @@ async function phone(topic, { name, cap, client = false, dropFirst = false, olde
     conn.on('data', data => {
       let frame
       try { frame = JSON.parse(data.toString()) } catch { return }
+      if (frame.type === 'proof') return // each side's goes first
       frames.push(frame)
       if (frame.type === 'hello' && cap && !older && !shared) {
         shared = true
@@ -279,7 +283,7 @@ try {
     const [number, pin] = addressOf(owner.run('pin', 'new')).split('#')[1].split('/')
     const chat = owner.start('chat', number, pin)
     await until(() => chat.out().includes(':help'), 'chat to start', 10_000)
-    const p = await phone(channelSecret(number, pin), { name: 'pocket', client: true, say: ['own pin hello'] })
+    const p = await phone(channelSecret(number, pin), { name: 'pocket', client: true, say: ['own pin hello'], proof: pinProof(number, pin) })
     await until(() => chat.out().includes('own pin hello'), 'the message in chat')
     const line = chat.out().split('\n').find(l => l.includes('own pin hello'))
     // QA round 3: it showed my own number as the sender.
@@ -302,7 +306,7 @@ try {
     const [number, pin] = addressOf(listener.run('pin', 'new')).split('#')[1].split('/')
     const listen = listener.start('listen')
     await until(() => listen.out().includes('listening on'), 'listen to start', 10_000)
-    const p = await phone(channelSecret(number, pin), { name: 'pocket', cap: CAP, client: true })
+    const p = await phone(channelSecret(number, pin), { name: 'pocket', cap: CAP, client: true, proof: pinProof(number, pin) })
     await until(() => p.frames.some(f => f.type === 'name'), 'listen to let the phone in')
     const helloAt = p.frames.findIndex(f => f.type === 'hello')
     assert.ok(helloAt >= 0 && helloAt < p.frames.findIndex(f => f.type === 'name'), JSON.stringify(p.frames))

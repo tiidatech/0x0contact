@@ -27,6 +27,9 @@ export async function startMcpHttp({ newServer, undelivered, currentToken, port 
   }
 
   async function handle(req, res) {
+    // AI clients call from programs, which send no Origin. A browser always does on such a request:
+    // whatever page it shows (also one that rebinds a name to 127.0.0.1) gets nothing here.
+    if (req.headers.origin !== undefined) return refuse(res, 403, 'Forbidden')
     let ok = false
     try { ok = allowed(req) } catch {}
     // The same answer for a wrong password and a wrong path, before anything of the body is read.

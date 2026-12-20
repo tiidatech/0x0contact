@@ -13,6 +13,7 @@ import Hyperswarm from 'hyperswarm'
 import createTestnet from 'hyperdht/testnet.js'
 import { channelSecret } from '../src/core/channel.js'
 import { createAck, createHello } from '../src/core/legacy-ack.js'
+import { createProof, pinProof } from '../src/core/pin-proof.js'
 import { startAgent } from './mcp-client.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -54,14 +55,16 @@ async function waitFor(check, ms = 20_000, what = 'condition') {
 }
 
 // A raw peer on a channel topic. `server`: it holds the PIN (an agent sends to it);
-// otherwise it connects to an agent's PIN. Records every frame it receives.
-async function rawPeer(topic, { server, hello = true, ack = true, keyPair } = {}) {
+// otherwise it connects to an agent's PIN. Records every frame it receives. With `proof` it
+// proves the PIN first, as 0x0 does (a new device on a long PIN must).
+async function rawPeer(topic, { server, hello = true, ack = true, keyPair, proof } = {}) {
   const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap, ...(keyPair ? { keyPair } : {}) })
   const frames = []
   const conns = []
   swarm.on('connection', conn => {
     conn.on('error', () => {})
     conns.push(conn)
+    if (proof) conn.write(createProof(proof, conn))
     if (hello) conn.write(createHello())
     conn.on('data', data => {
       let frame
@@ -120,7 +123,7 @@ try {
   await test('a resend after a reconnect (same id) is ACKed again but stored once', async () => {
     const pin = await ok(human, 'create_pin', { label: 'dedup' })
     const topic = channelSecret(humanNumber, pin.pin)
-    const first = await rawPeer(topic, { server: false })
+    const first = await rawPeer(topic, { server: false, proof: pinProof(humanNumber, pin.pin) })
     await waitFor(() => first.live().length > 0, 20_000, 'raw sender to connect')
     const frame = JSON.stringify({ version: '1', type: 'message', id: 'resend-0001', content: 'only once', timestamp: Date.now() })
     first.live()[0].write(frame)

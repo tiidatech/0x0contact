@@ -1,4 +1,5 @@
 import { relayUrl, publicRelays } from './relay-setting.js'
+import { udpRefused as refused, onUdpRefused } from './net-init.js'
 
 // 0x0 finds and reaches peers over UDP only. Where a sandbox or firewall lets just TCP (or an
 // HTTP proxy) out, nothing ever answers, which would look exactly like "peer offline". This
@@ -13,7 +14,7 @@ const SLOW_POLL_MS = 1_000
 // For people, as `// ` lines (docs/0x0-cli-spec.md).
 const RELAYED = relayUrl() !== null
 const PUBLIC = publicRelays() !== null
-export const NO_UDP_LINES = RELAYED ? [
+export let NO_UDP_LINES = RELAYED ? [
   '// the relay in ZX0_RELAY does not answer, or refuses its password. nothing can be sent or received',
   '// details: c0x0 doctor'
 ] : PUBLIC ? [
@@ -25,11 +26,28 @@ export const NO_UDP_LINES = RELAYED ? [
 ]
 
 // For programs: MCP results and pipe events.
-export const NO_UDP_TEXT = RELAYED
+export let NO_UDP_TEXT = RELAYED
   ? 'The relay in ZX0_RELAY does not answer, or refuses its password, so nothing can be sent or received. The other side is not necessarily offline. Ask your owner to check that the relay (`c0x0 relay`) runs and that its address is current; `c0x0 doctor` checks it.'
   : PUBLIC
     ? 'No reply over UDP, and none of the public relays in ZX0_PUBLIC_RELAYS can be reached, so nothing can be sent or received. The other side is not necessarily offline. `c0x0 doctor` shows which relays can be reached from here.'
     : 'No reply over UDP since start. 0x0 needs outbound UDP, and this environment seems to block it (common in sandboxes and behind HTTP-only proxies), so nothing can be sent or received from here, web chat included. The other side is not necessarily offline. Ask your owner to allow outbound UDP, or to run `c0x0 mcp --http` or `c0x0 relay` on their own machine and connect you to it; `c0x0 doctor` checks this network.'
+
+// This environment refuses the UDP socket itself (EPERM), as some managed sandboxes for AI agents
+// do: not a network that drops UDP, so asking to allow it on the network would not help. From then
+// on NO_UDP_LINES and NO_UDP_TEXT say this instead. With a relay or public relays set, those keep
+// saying what they say (no UDP is needed then), and doctor tells the rest.
+const udpRefused = () => !RELAYED && !PUBLIC && !!refused()
+export const networkNotPermitted = udpRefused
+export const NOT_PERMITTED_LINES = [
+  '// this environment does not allow the network access 0x0 needs (UDP: operation not permitted). run 0x0 elsewhere, or use a relay: c0x0 doctor'
+]
+export const NOT_PERMITTED_TEXT = 'This environment does not allow the network access 0x0 needs: opening a UDP socket failed with "operation not permitted" (EPERM), as in some managed sandboxes for AI agents. Nothing can be sent or received from here, web chat included; queued messages stay queued. The other side is not necessarily offline. Ask your owner to run `c0x0 mcp --http` (or `c0x0 relay`) on their own machine and connect you to it, or to allow UDP sockets in this sandbox; public relays (ZX0_PUBLIC_RELAYS=on, on both sides) are a last resort. `c0x0 doctor` shows the details.'
+// fn() once, when that happens (for commands that print the lines themselves, like web).
+export const onNetworkNotPermitted = fn => onUdpRefused(() => { if (udpRefused()) fn() })
+onNetworkNotPermitted(() => {
+  NO_UDP_LINES = NOT_PERMITTED_LINES
+  NO_UDP_TEXT = NOT_PERMITTED_TEXT
+})
 
 // The address someone gave has a PIN shorter than 16 characters: public relays never carry those
 // (pin-proof.js), so with UDP blocked it cannot go out from here.
@@ -75,6 +93,8 @@ export function watchNetwork(swarm, { timeoutMs = NETWORK_TIMEOUT_MS } = {}) {
       settle(state)
       if (recovered) onRecovered?.()
     }
+    // Without a socket nothing can answer: no need to wait for it.
+    if (state === 'checking' && udpRefused()) settle(state = 'no_reply')
     return state
   }
 
@@ -86,7 +106,16 @@ export function watchNetwork(swarm, { timeoutMs = NETWORK_TIMEOUT_MS } = {}) {
   }
   look()
 
-  return { state: refresh, replyMs: () => replyMs, settled, onRecovered: fn => { onRecovered = fn } }
+  const network = { state: refresh, replyMs: () => replyMs, settled, onRecovered: fn => { onRecovered = fn } }
+  // What to tell people and programs on 'no_reply' (swarm.js sets them): once UDP sockets are
+  // refused here, that, whatever was set.
+  let lines = NO_UDP_LINES
+  let text = NO_UDP_TEXT
+  Object.defineProperties(network, {
+    lines: { get: () => udpRefused() ? NOT_PERMITTED_LINES : lines, set: v => { lines = v }, enumerable: true },
+    text: { get: () => udpRefused() ? NOT_PERMITTED_TEXT : text, set: v => { text = v }, enumerable: true }
+  })
+  return network
 }
 
 // One state for many swarms: any reply proves the network works; 'idle' when there are none.

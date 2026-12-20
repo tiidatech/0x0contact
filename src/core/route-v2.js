@@ -1,5 +1,6 @@
 import Hyperswarm from 'hyperswarm'
 import { createMessage } from './message.js'
+import { paceIncoming } from './receive-limits.js'
 import { contactSeed, isRouteKey, parseInvitation, routeKeyPair, routeSeed, routeTopic } from './identity-v2.js'
 
 // Networking for v2 routes (docs/adr/0005 section 4). The receiver announces a
@@ -15,7 +16,7 @@ export async function openRoute(rootSecret, index, onConnection, swarmOptions = 
   const publicKey = routeKeyPair(rootSecret, index).publicKey
   swarm.on('connection', conn => {
     conn.on('error', () => {})
-    onConnection(conn)
+    onConnection(paceIncoming(conn))
   })
   const topic = routeTopic(publicKey)
   await swarm.join(topic, { server: true, client: false }).flushed()

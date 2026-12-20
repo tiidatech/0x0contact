@@ -88,6 +88,9 @@ async function device(topic, keyPair) {
 
 const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
 const PIN = 'a1b2c3'
+// Each side's proof of the PIN goes first on every connection (swarm.js), before any decision;
+// nothing else may reach a device that was turned away.
+const afterProof = frames => frames.filter(f => f.type !== 'proof')
 
 console.log('\nPeer trust and contact history (ADR 0012)')
 
@@ -159,7 +162,7 @@ try {
     assert.strictEqual(refused.code, 1)
     assert.match(refused.out, /not sent: their device changed/)
     assert.ok(impostor.opened >= 1, 'it did connect')
-    assert.deepStrictEqual(impostor.frames, [])
+    assert.deepStrictEqual(afterProof(impostor.frames), [])
     assert.deepStrictEqual(read(path.join(home, 'queue.jsonl')), [])
 
     real = await device(topic, real.keyPair)
@@ -167,7 +170,7 @@ try {
     assert.strictEqual(second.code, 0, second.out)
     await waitFor(() => real.texts().length === 1, 'the second message')
     assert.deepStrictEqual(real.texts(), ['two'])
-    assert.deepStrictEqual(impostor.frames, [])
+    assert.deepStrictEqual(afterProof(impostor.frames), [])
     await real.close()
 
     const piped = start(home, 'pipe', number, PIN)
@@ -183,7 +186,7 @@ try {
     assert.strictEqual(chat.code, 1)
     assert.match(chat.out, /not connected: their device changed/)
     assert.doesNotMatch(chat.out, /hello from the device/)
-    assert.deepStrictEqual(impostor.frames, [])
+    assert.deepStrictEqual(afterProof(impostor.frames), [])
     await impostor.close()
   })
 

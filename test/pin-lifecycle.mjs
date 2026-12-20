@@ -13,6 +13,7 @@ import * as legacyAck from '../src/core/legacy-ack.js'
 import * as pushCap from '../src/core/push-cap.js'
 import * as peerName from '../src/core/peer-name.js'
 import * as label from '../src/core/label.js'
+import { RECEIVE_LIMITS } from '../src/core/receive-limits.js'
 
 // The real trust store and the shared admission rule, in a temporary home.
 const trustHome = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-lifecycle-'))
@@ -110,6 +111,11 @@ class FakeConnection extends FakeEmitter {
     this.remotePublicKey = Buffer.from(pubKeyHex, 'hex')
     this.writes = []
     this.destroyed = false
+    // As swarm.js hands over a connection whose peer proved it knows a long PIN.
+    this.proof = 'proven'
+    this.proven = true
+    this.pinStrong = true
+    this.viaRelay = false
   }
 
   write(data) {
@@ -384,6 +390,9 @@ const stubs = {
   '../storage/push-woken.js': { lastWoken: () => null, recordWoken: () => {}, forget: () => {} },
   '../core/peer-name.js': peerName,
   '../storage/peer-names.js': peerNames,
+  '../core/receive-limits.js': { RECEIVE_LIMITS },
+  // Public PIN intake limits are tested in receive-limits.mjs; here everyone has room.
+  '../core/public-pin-intake.js': { roomForRequester: () => true, mayKeepFrom: () => true },
   '../storage/profile.js': { myName: () => profile.name }
 }
 
@@ -645,7 +654,7 @@ for (const order of ['second', 'first after a restart']) {
     const known = new FakeConnection(KEY_A)
     await swarms[0].emit('connection', known)
     await known.emit('data', msg('hi'))
-    assert.deepEqual({ ...events(ws, 'message.received')[0].peer }, { key: KEY_A, consent: 'allowed', keyChanged: false })
+    assert.deepEqual({ ...events(ws, 'message.received')[0].peer }, { key: KEY_A, consent: 'allowed', keyChanged: false, how: 'proof' })
     if (order !== 'second') await known.emit('close')
 
     const other = new FakeConnection(KEY_B)

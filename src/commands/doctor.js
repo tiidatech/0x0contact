@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import WebSocket from 'ws'
 import { createProbe } from '../core/swarm.js'
 import { NETWORK_TIMEOUT_MS } from '../core/network-check.js'
+import { udpRefused, interfacesFixed } from '../core/net-init.js'
 import { relayUrl, publicRelays } from '../core/relay-setting.js'
 import { useRelay } from '../public-relays/nostr.js'
 import relayClient from '../relay/client.cjs'
@@ -17,6 +18,13 @@ const ADVICE = {
   udp_blocked: [
     'web traffic gets out, but nothing answers over UDP. 0x0 needs outbound UDP to send and to receive',
     'allow outbound UDP (any port) for this machine or sandbox, or run `c0x0 mcp --http` on your own machine and connect the AI to it',
+    RELAY_HINT,
+    PUBLIC_HINT,
+    'web chat needs UDP on this side too, so it does not help here'
+  ],
+  network_not_permitted: [
+    'this environment does not allow the network access 0x0 needs: opening a UDP socket fails with "operation not permitted" (EPERM). Some managed sandboxes for AI agents do this. It is not the other side being offline',
+    'allow UDP sockets (outbound, any port) in this sandbox, or run `c0x0 mcp --http` on your own machine and connect the AI to it',
     RELAY_HINT,
     PUBLIC_HINT,
     'web chat needs UDP on this side too, so it does not help here'
@@ -130,16 +138,19 @@ export async function cmdDoctor({ json = false } = {}) {
   const urls = publicRelays()
   const [udp, web, reached] = await Promise.all([probe.network.settled, checkWeb(), urls ? checkPublic(urls) : null])
   const replyMs = probe.network.replyMs()
-  const result = udp === 'ok' ? 'ok' : web === 'ok' ? 'udp_blocked' : 'no_reply'
+  const refused = udp !== 'ok' && !!udpRefused()
+  const result = udp === 'ok' ? 'ok' : refused ? 'network_not_permitted' : web === 'ok' ? 'udp_blocked' : 'no_reply'
   const pub = publicReport(reached)
   // With public relays set, the hint to set them is no news.
   const advice = [...ADVICE[result].filter(line => !(pub && line === PUBLIC_HINT)), ...(pub?.advice ?? [])]
+  // The sandbox would not let the node watch for a new network (net-init.js): it works without.
+  if (interfacesFixed()) advice.push('this environment does not let 0x0 watch for network changes (udx_napi_interface_event_init: EPERM). 0x0 works without it, but notices a new network only when restarted')
 
   if (json) {
-    console.log(JSON.stringify({ can_connect: udp === 'ok' || !!pub?.ok, result, udp, udp_reply_ms: replyMs, web, ...pub?.json, advice }, null, 2))
+    console.log(JSON.stringify({ can_connect: udp === 'ok' || !!pub?.ok, result, udp: refused ? 'not_permitted' : udp, udp_reply_ms: replyMs, web, ...(interfacesFixed() ? { network_changes: 'not_watched' } : {}), ...pub?.json, advice }, null, 2))
   } else {
     const shown = { ok: 'ok', no_reply: 'no reply', skipped: 'not checked (web chat is off)' }
-    console.log(chalk.gray('udp  ') + (udp === 'ok' ? `ok (${replyMs} ms)` : `no reply in ${NETWORK_TIMEOUT_MS / 1000} s`))
+    console.log(chalk.gray('udp  ') + (udp === 'ok' ? `ok (${replyMs} ms)` : refused ? 'not permitted here (EPERM)' : `no reply in ${NETWORK_TIMEOUT_MS / 1000} s`))
     console.log(chalk.gray('web  ') + shown[web])
     if (pub) console.log(chalk.gray('public relays  ') + pub.line)
     for (const line of advice) console.log(chalk.gray(`// ${line}`))

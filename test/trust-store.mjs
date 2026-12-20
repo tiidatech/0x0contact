@@ -38,7 +38,7 @@ test('consent set in one process is seen by the other', () => {
 
 test('a first device that may not be pinned waits; a proven or allowed one becomes the known one', () => {
   const C = 'cc'.repeat(32)
-  assert.deepStrictEqual(mcp.check('first', KEY_A, 'allowed', { pin: false }), { consent: 'unknown', keyChanged: true })
+  assert.deepStrictEqual(mcp.check('first', KEY_A, 'allowed', { pin: false }), { consent: 'unknown', keyChanged: true, first: true })
   assert.strictEqual(webUi.waiting('first').key, KEY_A)
   assert.strictEqual(webUi.waiting('first').first, true)
   assert.ok(mcp.decide('first', KEY_A, 'denied'))
@@ -52,6 +52,18 @@ test('a first device that may not be pinned waits; a proven or allowed one becom
   assert.strictEqual(mcp.check('second', C, 'allowed').consent, 'unknown')
   assert.strictEqual(webUi.waiting('second').first, false)
   for (const channel of ['first', 'second']) mcp.forget(channel)
+})
+
+test('how a first device was let in is kept with it and told each time', () => {
+  assert.deepStrictEqual(mcp.check('how', KEY_A, 'allowed', { how: 'proof' }), { consent: 'allowed', keyChanged: false, how: 'proof' })
+  assert.deepStrictEqual(webUi.check('how', KEY_A, 'allowed', { pin: false }), { consent: 'allowed', keyChanged: false, how: 'proof' })
+  assert.strictEqual(webUi.check('how', KEY_B, 'allowed', { how: 'proof' }).consent, 'unknown', 'a proof does not replace the known device')
+  assert.ok(mcp.decide('how', KEY_B, 'allowed'))
+  assert.strictEqual(webUi.check('how', KEY_B, 'allowed').how, 'owner')
+  assert.ok(mcp.setPinned('how', KEY_B, 'denied'))
+  assert.strictEqual(webUi.check('how', KEY_B, 'allowed').how, 'owner', 'kept when the consent changes')
+  assert.deepStrictEqual(mcp.check('old', KEY_A, 'allowed'), { consent: 'allowed', keyChanged: false }, 'none given: none kept')
+  for (const channel of ['how', 'old']) mcp.forget(channel)
 })
 
 test('a waiting device: latest only, decided by its exact key, seen by every process', () => {
@@ -68,7 +80,7 @@ test('a waiting device: latest only, decided by its exact key, seen by every pro
   assert.strictEqual(webUi.check('w', KEY_A, 'allowed').consent, 'allowed')
   webUi.check('w', KEY_B, 'allowed')
   assert.strictEqual(webUi.decide('w', KEY_B, 'allowed'), true)
-  assert.deepStrictEqual(mcp.check('w', KEY_B, 'allowed'), { consent: 'allowed', keyChanged: false })
+  assert.deepStrictEqual(mcp.check('w', KEY_B, 'allowed'), { consent: 'allowed', keyChanged: false, how: 'owner' })
   assert.strictEqual(mcp.setPinned('w', KEY_A, 'denied'), false, 'a decision about the old device cannot undo the new one')
   assert.strictEqual(mcp.check('w', KEY_A, 'allowed').keyChanged, true)
   assert.strictEqual(mcp.check('w', KEY_C, 'allowed').consent, 'denied', 'still kept out after a re-pin')

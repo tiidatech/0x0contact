@@ -9,8 +9,9 @@ import { createAckSender, receiveFrame } from '../core/legacy-ack.js'
 import { parsePushCapFrame } from '../core/push-cap.js'
 import { deviceCode, parseNameFrame, writeName } from '../core/peer-name.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
-import { PEER_REFUSED, createPeerGate } from '../core/peer-gate.js'
+import { PEER_REFUSED, PEER_UNPROVEN, createPeerGate } from '../core/peer-gate.js'
 import { generatePin } from '../core/pin.js'
+import { mayKeepFrom, roomForRequester } from '../core/public-pin-intake.js'
 import { scheduleAt } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
@@ -111,11 +112,11 @@ export async function cmdChat(theirNumber, pin) {
 
   const admit = createPeerGate({
     topic,
-    onRefused: async () => {
+    onRefused: async ({ first }) => {
       if (channelStopped || activeConn) return
       spinner.stop()
-      console.log(chalk.gray(`// not connected: ${PEER_REFUSED}`))
-      console.log(chalk.gray('// check with them, then allow it in: c0x0 web'))
+      console.log(chalk.gray(`// not connected: ${first ? PEER_UNPROVEN : PEER_REFUSED}`))
+      console.log(chalk.gray(first ? '// check with them, then allow it: c0x0 web' : '// check with them, then allow it in: c0x0 web'))
       await stopChannel()
       process.exit(1)
     }
@@ -226,10 +227,13 @@ export async function cmdChat(theirNumber, pin) {
       }
       // A message is ACKed once stored, and a resend of one already stored is only ACKed again.
       // Files are stored as they come, without a receipt (as in the engine).
+      // On a public PIN, only so much from someone I have not answered (public-pin-intake.js);
+      // what is not kept (or could not be written) is not acknowledged.
+      const keep = () => !(localPin?.type === 'lobby' && pubKeyHex) || mayKeepFrom({ pin: localPin, channelId: topic.toString('hex'), key: pubKeyHex })
       if (msg.type === 'message') {
-        if (receiveMessage({ msg, conn, channel, store }) !== 'stored') return
+        if (receiveMessage({ msg, conn, channel, store: () => { try { if (!keep()) return false; store() } catch { return false } } }) !== 'stored') return
       } else {
-        store()
+        try { if (!keep()) return; store() } catch { return }
       }
 
       if (localPin?.expiry === 'once') {
@@ -407,7 +411,9 @@ export function admitRequester(topic, conn) {
   conn.on('error', () => {})
   const key = conn.remotePublicKey?.toString('hex')
   let consent = null
-  if (key) {
+  // A newcomer past the number of people a public PIN keeps is turned away before anything is kept.
+  // No proof is asked of strangers on a public PIN, but a false one is closed (swarm.js does).
+  if (key && conn.proof !== 'bad' && roomForRequester(topic.toString('hex'), key)) {
     try {
       consent = trustStore.check(`${topic.toString('hex')}:${key}`, key, trustStore.CONSENT.unknown).consent
     } catch {} // an unreadable trust store trusts nobody

@@ -29,6 +29,7 @@ const identityStore = await import('../src/storage/identity.js')
 const { channelSecret } = await import('../src/core/channel.js')
 const { createAck, createHello } = await import('../src/core/legacy-ack.js')
 const { createMessage } = await import('../src/core/message.js')
+const { createProof, pinProof } = await import('../src/core/pin-proof.js')
 const { startWebServer, STOPPED_CLOSE_CODE } = await import('../src/web/server.js')
 const { webPort } = await import('../src/commands/web.js')
 const trustStore = await import('../src/storage/trust.js')
@@ -79,16 +80,20 @@ async function tab(server) {
 }
 
 // Someone on a topic: records what it is sent (ACKing messages) and can write.
-async function device(topic, { keyPair } = {}) {
+// With `proof` (pinProof of the address) it proves the PIN first, as 0x0 does; a new device
+// that does not waits for a decision.
+async function device(topic, { keyPair, proof } = {}) {
   const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap, ...(keyPair ? { keyPair } : {}) })
   const d = { keyPair: swarm.keyPair, key: swarm.keyPair.publicKey.toString('hex'), frames: [], live: null }
   swarm.on('connection', conn => {
     d.live = conn
     conn.on('error', () => {})
     conn.on('close', () => { if (d.live === conn) d.live = null })
+    if (proof) conn.write(createProof(proof, conn))
     conn.write(createHello())
     conn.on('data', data => {
       const frame = JSON.parse(data.toString())
+      if (frame.type === 'proof') return
       d.frames.push(frame)
       if (frame.type === 'message' && frame.id) conn.write(createAck(frame.id))
     })
@@ -117,7 +122,7 @@ try {
     t1.send('pin.create', { label: 'ann' })
     const { data: pin } = await t1.next('pin.created')
     await t2.next('pin.created', e => e.data.id === pin.id, 'the other tab told of the PIN')
-    const ann = await device(channelSecret(NUMBER, pin.value))
+    const ann = await device(channelSecret(NUMBER, pin.value), { proof: pinProof(NUMBER, pin.value) })
     await ann.connected()
     ann.say('hi both', 'ann-0001')
     for (const t of [t1, t2]) await t.next('message.received', e => e.pinId === pin.id && e.data.content === 'hi both', 'the message in each tab')
@@ -152,7 +157,7 @@ try {
   await test('a tab opened later is shown who is connected now', async () => {
     t1.send('pin.create', { label: 'later' })
     const { data: pin } = await t1.next('pin.created', e => e.data.label === 'later')
-    const dev = await device(channelSecret(NUMBER, pin.value))
+    const dev = await device(channelSecret(NUMBER, pin.value), { proof: pinProof(NUMBER, pin.value) })
     await t1.next('peer.status', e => e.pinId === pin.id && e.status === 'connected')
     const t3 = await tab(server)
     await waitFor(() => t3.all('peer.status').find(e => e.pinId === pin.id && e.status === 'connected'), 'the status replayed')

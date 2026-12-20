@@ -4,6 +4,7 @@ import { startWebServer, webUiBuilt, withWebSession } from '../web/server.js'
 import * as identityStore from '../storage/identity.js'
 import { checkConnectFiles } from '../storage/connect-files.js'
 import * as receiverLock from '../storage/receiver-lock.js'
+import { onNetworkNotPermitted, NOT_PERMITTED_LINES } from '../core/network-check.js'
 
 const gray = line => console.log(chalk.gray(line))
 
@@ -77,6 +78,7 @@ export async function cmdWeb({ port: portOption = 3000, noOpen = false, lan = fa
 
   console.log()
   console.log(chalk.gray('// ctrl+c to stop'))
+  onNetworkNotPermitted(() => NOT_PERMITTED_LINES.forEach(gray))
 
   let stopping = false
   const stop = async () => {

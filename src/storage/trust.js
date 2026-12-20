@@ -1,14 +1,19 @@
 import fs from 'fs'
-import path from 'path'
-import { damagedFileError, dataPath } from './home.js'
+import { damagedFileError, dataPath, withFileLock, writePrivateAtomic } from './home.js'
 
 // Pinned peer keys and consent per channel (trust on first use; docs/adr/0012).
 // channelId is the channel topic in hex; public PIN requesters get `${topic}:${key}`.
-// A record is { key, consent, pinnedAt, rejected?: { key, at }, denied?: [key, …] }:
+// A record is { key, consent, pinnedAt, how?, rejected?: { key, at }, denied?: [key, …] }:
+// `how` the device was let in: 'proof' (it proved it knows a long PIN), 'tofu-short' (the first on
+// a short PIN, directly: unverified), 'owner' (the user allowed it); none on records from before.
 // `rejected` is the latest other device that was turned away and waits for a decision,
 // `denied` are devices the user decided to keep out. A record without `key` has no known device yet.
-// Several processes (web UI, MCP) can share this file, so every decision reads it
-// fresh from disk; this only runs once per connection, not per message.
+// Several processes of one home (listen, mcp, web next to send, chat, pipe, approve) share this
+// file, so every change reads it fresh and writes it back in one transaction under the file's
+// lock (withFileLock): two of them never both pin a different first device on one channel, and
+// none writes over a change another made meanwhile. Anything that goes wrong in there (a damaged
+// file, a lock that never comes free, a failed write) throws, and every caller takes a throw as
+// "not let in". This only runs once per connection, not per message.
 const FILE = dataPath('trust.json')
 const MAX_DENIED = 100
 
@@ -39,25 +44,30 @@ export function assertReadable() {
   readDisk()
 }
 
-// Renamed into place, so another process never reads a half-written file.
+// Renamed into place, so a process reading without the lock never sees a half-written file.
 function writeDisk(records) {
-  fs.mkdirSync(path.dirname(FILE), { recursive: true, mode: 0o700 })
-  const temp = `${FILE}.${process.pid}.tmp`
-  fs.writeFileSync(temp, JSON.stringify(records, null, 2), { mode: 0o600 })
-  fs.renameSync(temp, FILE)
+  writePrivateAtomic(FILE, JSON.stringify(records, null, 2))
 }
+
+// Read, change and write back as one transaction under the lock. Never nested: the lock is not
+// reentrant, so the functions below that need another's change call its unlocked inner part.
+const transaction = fn => withFileLock(FILE, () => fn(readDisk()))
 
 // Returns { consent, keyChanged } for a peer key on a channel, pinning the key
 // with `firstConsent` only when the channel has no record on disk yet. Another key than the
 // pinned one is remembered as waiting for a decision, unless it was denied. With `pin: false`
-// a first device waits too.
-export function check(channelId, key, firstConsent, { pin = true } = {}) {
-  const records = readDisk()
+// a first device waits too; `how` is kept with a first device that is pinned. Returns also the
+// `how` of the device let in, and `first` (no device known yet) for one that waits.
+export function check(channelId, key, firstConsent, { pin = true, how } = {}) {
+  return transaction(records => checkIn(records, channelId, key, firstConsent, pin, how))
+}
+
+function checkIn(records, channelId, key, firstConsent, pin, how) {
   const record = records[channelId] ?? {}
   if (!record.key && pin && !record.denied?.includes(key)) {
-    records[channelId] = { key, consent: firstConsent, pinnedAt: Date.now(), ...(record.denied ? { denied: record.denied } : {}) }
+    records[channelId] = { key, consent: firstConsent, pinnedAt: Date.now(), ...(how ? { how } : {}), ...(record.denied ? { denied: record.denied } : {}) }
     writeDisk(records)
-    return { consent: firstConsent, keyChanged: false }
+    return { consent: firstConsent, keyChanged: false, ...(how ? { how } : {}) }
   }
   if (record.key === key) {
     // The known device is here, so nothing has changed after all.
@@ -65,13 +75,14 @@ export function check(channelId, key, firstConsent, { pin = true } = {}) {
       delete record.rejected
       writeDisk(records)
     }
-    return { consent: record.consent, keyChanged: false }
+    return { consent: record.consent, keyChanged: false, ...(record.how ? { how: record.how } : {}) }
   }
   if (record.denied?.includes(key)) return { consent: CONSENT.denied, keyChanged: true }
+  const first = !record.key
   record.rejected = { key, at: Date.now() }
   records[channelId] = record
   writeDisk(records)
-  return { consent: CONSENT.unknown, keyChanged: true }
+  return { consent: CONSENT.unknown, keyChanged: true, ...(first ? { first } : {}) }
 }
 
 // The latest device turned away on a channel and not decided about yet: { key, at, first } or
@@ -86,14 +97,17 @@ export function waiting(channelId) {
 }
 
 // Decide about the waiting device; only if `key` is exactly its key. Allowed: it replaces the
-// pinned one. Denied: it stays out for good and the pinned one is untouched.
+// pinned one (with how: 'owner'). Denied: it stays out for good and the pinned one is untouched.
 export function decide(channelId, key, consent) {
-  const records = readDisk()
+  return transaction(records => decideIn(records, channelId, key, consent))
+}
+
+function decideIn(records, channelId, key, consent) {
   const record = records[channelId]
   if (!key || record?.rejected?.key !== key) return false
   if (consent === CONSENT.allowed) {
     const denied = record.consent === CONSENT.denied ? withDenied(record, record.key) : record.denied
-    records[channelId] = { key, consent, pinnedAt: Date.now(), ...(denied ? { denied } : {}) }
+    records[channelId] = { key, consent, pinnedAt: Date.now(), how: 'owner', ...(denied ? { denied } : {}) }
   } else {
     record.denied = withDenied(record, key)
     delete record.rejected
@@ -106,19 +120,25 @@ const withDenied = (record, key) => [...(record.denied ?? []), key].slice(-MAX_D
 
 // Forget a channel (its contact was removed): the next peer is pinned afresh.
 export function forget(channelId) {
-  let records
-  try { records = readDisk() } catch { return } // unreadable: nobody is trusted anyway
-  if (!(channelId in records)) return
-  delete records[channelId]
-  writeDisk(records)
+  try {
+    transaction(records => {
+      if (!(channelId in records)) return
+      delete records[channelId]
+      writeDisk(records)
+    })
+  } catch (error) {
+    if (error?.code !== 'ZX0_DAMAGED_FILE') throw error // unreadable: nobody is trusted anyway
+  }
 }
 
 // Changes the consent of the pinned device, only if `key` is still the pinned one: another
 // process may have let a new device in meanwhile.
 export function setPinned(channelId, key, consent) {
-  if (readDisk()[channelId]?.key !== key) return false
-  set(channelId, key, consent)
-  return true
+  return transaction(records => {
+    if (records[channelId]?.key !== key) return false
+    setIn(records, channelId, key, consent)
+    return true
+  })
 }
 
 // The requesters known on a public PIN's channel: [{ key, consent }] (each has `${channelId}:${key}`).
@@ -133,7 +153,10 @@ export function requesters(channelId) {
 
 // Sets the consent of a public PIN requester's channel (or pins `key` there).
 export function set(channelId, key, consent) {
-  const records = readDisk()
+  transaction(records => setIn(records, channelId, key, consent))
+}
+
+function setIn(records, channelId, key, consent) {
   records[channelId] = { ...records[channelId], key, consent, pinnedAt: Date.now() }
   writeDisk(records)
 }

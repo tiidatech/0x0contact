@@ -1,5 +1,5 @@
 import { spawn } from 'child_process'
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import chalk from 'chalk'
 import { deviceCode } from '../core/peer-name.js'
 import { frameId } from '../core/legacy-ack.js'
@@ -152,13 +152,15 @@ export function createReporter({ json = false, redact = false, exec = null, log 
   return report
 }
 
-// The object --exec gets on stdin and --json prints, for a message on one of my PINs. `id` is the
-// message's own when it has one (a resend has the same), so a command that may run twice for one
-// message can tell. `key` (public PINs): the requester's key as `c0x0 approve` takes it.
-export function pinMessageEvent({ pin, msg, name, pubKeyHex }) {
+// The object --exec gets on stdin and --json prints, for a message on one of my PINs. `id` is this
+// message's own in this home (eventIds below): a resend, or the same message kept by `chat` and
+// seen again by `listen`, has the same, so a command that may run twice for one message can tell.
+// `key` (public PINs): the requester's key as `c0x0 approve` takes it.
+// `pinProof`: on a direct PIN, how the device was first let in (sender.pin_proof in MCP).
+export function pinMessageEvent({ pin, msg, name, pubKeyHex, pinProof }) {
   const isPublic = pin.type === 'lobby'
   return {
-    id: messageId(msg),
+    ...eventIds(`pin:${pin.value}`, pubKeyHex, msg),
     type: msg.type,
     via: isPublic ? 'public_pin' : 'pin',
     pin: pin.value,
@@ -166,6 +168,7 @@ export function pinMessageEvent({ pin, msg, name, pubKeyHex }) {
     ...(name ? { claimed_name: name } : {}),
     ...(pubKeyHex ? { device: deviceCode(pubKeyHex) } : {}),
     ...(isPublic && pubKeyHex ? { key: pubKeyHex.slice(0, 16) } : {}),
+    ...(pinProof && !isPublic ? { pin_proof: pinProof } : {}),
     ...content(msg),
     received_at: new Date().toISOString()
   }
@@ -175,7 +178,7 @@ export function pinMessageEvent({ pin, msg, name, pubKeyHex }) {
 // takes as it is.
 export function contactMessageEvent({ address, label, name, key, msg, timestamp }) {
   return {
-    id: messageId(msg),
+    ...eventIds(`contact:${address}`, key, msg),
     type: msg.type,
     via: 'contact',
     from: address,
@@ -207,8 +210,20 @@ export function contactEventOf(event, contact) {
   })
 }
 
-function messageId(msg) {
-  return frameId(msg) ?? randomUUID()
+// `id`, and `sender_id` when the sender gave one. The sender picks its frame ids, and another
+// sender (on another PIN, another address, or another device) may pick the same: `id` is that id
+// scoped to where it came (the PIN, or the address written to) and the device that sent it, as 32
+// hex characters of a SHA-256. Unique per message, and the same each time the same message comes.
+// A message without a frame id (older senders) gets a random one: it cannot be told apart from a
+// resend of itself, so its command may run again for a resend. Journal entries written before this
+// (1.9.5) keep the id they were written with (the sender's own) and still run once.
+function eventIds(channel, deviceKey, msg) {
+  const senderId = frameId(msg)
+  if (!senderId) return { id: randomUUID() }
+  const id = createHash('sha256')
+    .update(['0x0-exec-id-v1', channel.toLowerCase(), String(deviceKey || '').toLowerCase(), senderId].join('\n'))
+    .digest('hex').slice(0, 32)
+  return { id, sender_id: senderId }
 }
 
 function content(msg) {

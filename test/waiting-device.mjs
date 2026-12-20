@@ -20,6 +20,7 @@ import { resolveRequesterRef } from '../src/core/contact-ref.js'
 import { createAck, createHello } from '../src/core/legacy-ack.js'
 import { createMessage } from '../src/core/message.js'
 import { hashPin } from '../src/core/pin.js'
+import { createProof, pinProof } from '../src/core/pin-proof.js'
 import { startAgent } from './mcp-client.mjs'
 
 const BIN = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
@@ -60,8 +61,10 @@ async function ok(agent, tool, args) {
 }
 
 // A raw device on a topic; records what it is sent and says `text` whenever it connects.
-// A client asks again until it has been let in, like the apps do.
-async function device(topic, { server = false, keyPair, text = 'SPOOF-CONTENT' } = {}) {
+// A client asks again until it has been let in, like the apps do. With `proof` (pinProof of the
+// address) it first proves that it knows the PIN, as 0x0 does; without, it is like a version
+// up to 1.6. The proofs it is sent are not recorded (each side's goes first, swarm.js).
+async function device(topic, { server = false, keyPair, text = 'SPOOF-CONTENT', proof } = {}) {
   const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap, ...(keyPair ? { keyPair } : {}) })
   const d = { keyPair: swarm.keyPair, key: swarm.keyPair.publicKey.toString('hex'), frames: [], opened: 0, live: null }
   swarm.on('connection', conn => {
@@ -69,10 +72,12 @@ async function device(topic, { server = false, keyPair, text = 'SPOOF-CONTENT' }
     d.live = conn
     conn.on('error', () => {})
     conn.on('close', () => { if (d.live === conn) d.live = null })
+    if (proof) conn.write(createProof(proof, conn))
     conn.write(createHello())
     if (text) conn.write(createMessage(text))
     conn.on('data', data => {
       const frame = JSON.parse(data.toString())
+      if (frame.type === 'proof') return
       d.frames.push(frame)
       if (frame.type === 'message' && frame.id) conn.write(createAck(frame.id))
     })
@@ -96,7 +101,7 @@ try {
   await test('my PIN: a second device cannot block the known one; the agent learns of it once, without content', async () => {
     const { pin } = await ok(agent, 'create_pin', { label: 'ann' })
     const topic = channelSecret(number, pin)
-    const ann = await device(topic, { text: 'hi from ann' })
+    const ann = await device(topic, { text: 'hi from ann', proof: pinProof(number, pin) })
     const first = await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
     assert.deepStrictEqual(first.messages.map(m => [m.content, m.sender.key, m.sender.consent]), [['hi from ann', ann.key, 'allowed']])
 
@@ -139,7 +144,7 @@ try {
   await test('my PIN: only the exact key is let in, then that device can talk; a denied one stays out', async () => {
     const { pin } = await ok(agent, 'create_pin', { label: 'bob' })
     const topic = channelSecret(number, pin)
-    const old = await device(topic, { text: 'old phone' })
+    const old = await device(topic, { text: 'old phone', proof: pinProof(number, pin) })
     await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
     await old.close()
     await sleep(1000)
@@ -302,9 +307,10 @@ try {
     await run(home, 'init').done
     await run(home, 'pin', 'new', '--label', 'cat').done
     const pin = JSON.parse(fs.readFileSync(path.join(home, 'pins.json'), 'utf8')).find(p => p.label === 'cat').value
-    const topic = channelSecret(JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8')).number, pin)
+    const number = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8')).number
+    const topic = channelSecret(number, pin)
     const listening = run(home, 'listen')
-    const cat = await device(topic, { text: 'meow' })
+    const cat = await device(topic, { text: 'meow', proof: pinProof(number, pin) })
     await waitFor(() => listening.out.includes('meow'), 'the first message')
     const other = await device(topic)
     await waitFor(() => listening.out.includes('[cat] another device is waiting'), 'the notice')

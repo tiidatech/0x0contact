@@ -6,6 +6,8 @@ import { publicRelays } from '../core/relay-setting.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { createMessage, createFileMessage, parseMessage } from '../core/message.js'
+import { mayKeepFrom, roomForRequester } from '../core/public-pin-intake.js'
+import { RECEIVE_LIMITS } from '../core/receive-limits.js'
 import { KEY_RE, queueReply, replySender } from '../core/lobby-replies.js'
 import { createAckSender, isFrameId, receiveFrame } from '../core/legacy-ack.js'
 import { generatePin, PIN_LENGTH } from '../core/pin.js'
@@ -76,7 +78,11 @@ const RECENT_CONTACT_MS = 30 * 24 * 60 * 60_000
 // A phone already woken for the messages waiting for it is not woken again for them for this long.
 const REWAKE_MS = 60 * 60_000
 
-export function createApiHandler(ws) {
+// `accept(event)` (optional): asked about every received message before it is kept, with the
+// event it is about to become ({ event: 'message.received' | 'lobby.message' |
+// 'contact.message.received', ...payload }); false refuses it, so it is neither kept nor ACKed
+// and stays waiting on the sender's side (the MCP server's inbox limits).
+export function createApiHandler(ws, { accept = null } = {}) {
   const connections = new Map()        // pinId → { swarm, conn }
   const lobbyConnections = new Map()   // pinId → { swarm, conns: Map<pubKeyHex, conn> }
   const contactConnections = new Map() // contactId → { swarm, conn }
@@ -175,11 +181,23 @@ export function createApiHandler(ws) {
 
   // Admit the known device, or say that another one was turned away. null: do not use `conn`.
   function admit(target, entry, conn, peerInfo) {
-    const { peer, rejected } = admitPeer({ channelId: entry.channelId, conn, peerInfo })
+    const { peer, rejected, first } = admitPeer({ channelId: entry.channelId, conn, peerInfo })
     if (peer) return peer
-    if (rejected) sendEvent('peer.waiting', { ...target, key: rejected })
+    // first: no device is known there, and this one did not prove it knows the PIN.
+    if (rejected) sendEvent('peer.waiting', { ...target, key: rejected, ...(first ? { first } : {}) })
     if (!entry.conn) sendStatus(target, entry.channelId, 'disconnected')
     return null
+  }
+
+  // One received message: asked of `accept`, kept with `append`, then told as `event`. Returns
+  // false (not kept, so not ACKed) when refused or when it could not be written.
+  function keep(event, payload, append) {
+    if (accept) {
+      try { if (accept({ event, ...payload }) === false) return false } catch { return false }
+    }
+    try { append() } catch { return false }
+    sendEvent(event, payload)
+    return true
   }
 
   function sendEvent(event, payload = {}) {
@@ -550,7 +568,11 @@ export function createApiHandler(ws) {
           fileEntry = null
         }
         if (!fileEntry?.conn || !trusted(fileEntry)) break
-        fileEntry.conn.write(createFileMessage(safeFilename, mimeType, dataBase64))
+        // What receivers would drop (receive-limits.js) is not sent.
+        if (typeof dataBase64 !== 'string' || (mimeType != null && (typeof mimeType !== 'string' || mimeType.length > 255))) break
+        const fileFrame = createFileMessage(safeFilename, mimeType, dataBase64)
+        if (fileFrame.byteLength > RECEIVE_LIMITS.maxFrameBytes) break
+        fileEntry.conn.write(fileFrame)
         const fileIdentity = identityStore.load()
         messagesStore.append(filePin.value, {
           from: fileIdentity.number, type: 'file', filename: safeFilename, mimeType, isMine: true
@@ -703,17 +725,14 @@ export function createApiHandler(ws) {
         } else if (msg.type === 'message' && typeof msg.content === 'string') {
           const result = receiveFrame({
             msg, conn, seen: seenIds, channel: pinSeenKey(pin),
-            store: () => {
-              messagesStore.append(pin.value, {
-                from: 'peer', content: msg.content, isMine: false
-              })
-              sendEvent('message.received', {
-                pinId: pin.id,
-                peer,
-                claimedName: claimedName(pinSeenKey(pin), peer.key),
-                data: { content: msg.content, isMine: false, timestamp: Date.now() }
-              })
-            }
+            store: () => keep('message.received', {
+              pinId: pin.id,
+              peer,
+              claimedName: claimedName(pinSeenKey(pin), peer.key),
+              data: { content: msg.content, isMine: false, timestamp: Date.now() }
+            }, () => messagesStore.append(pin.value, {
+              from: 'peer', content: msg.content, isMine: false
+            }))
           })
           if (result === 'stored') await consumeOnce(pin)
         } else if (msg.type === 'file' && typeof msg.data === 'string') {
@@ -770,8 +789,11 @@ export function createApiHandler(ws) {
       }
       conn.on('error', () => {})
       const pubKeyHex = conn.remotePublicKey?.toString('hex') ?? null
-      // Each requester on a public PIN is its own channel and starts unknown.
-      const peer = pubKeyHex && connectionPeer(`${entry.channelId}:${pubKeyHex}`, conn, CONSENT.unknown)
+      // Each requester on a public PIN is its own channel and starts unknown. No proof of the PIN
+      // is asked of them, but a false one is closed (swarm.js already does). A newcomer past the
+      // number of people a public PIN keeps is turned away before anything is kept about them.
+      const peer = pubKeyHex && conn.proof !== 'bad' && roomForRequester(entry.channelId, pubKeyHex) &&
+        connectionPeer(`${entry.channelId}:${pubKeyHex}`, conn, CONSENT.unknown)
       if (!peer) {
         conn.destroy?.()
         return
@@ -788,6 +810,7 @@ export function createApiHandler(ws) {
       sender.flush(conn) // only replies the owner wrote wait here, so they are approved
 
       sendEvent('lobby.connected', { pinId: pin.id, pubKeyHex })
+      const keepFrom = () => peer.consent === CONSENT.allowed || mayKeepFrom({ pin, channelId: entry.channelId, key: pubKeyHex })
 
       conn.on('data', async (data) => {
         if (lobbyConnections.get(pin.id) !== entry) return
@@ -810,18 +833,20 @@ export function createApiHandler(ws) {
           const result = receiveFrame({
             msg, conn, seen: seenIds, channel: lobbySeenKey(pin, shortKey),
             store: () => {
-              messagesStore.append(pin.value, {
-                from: 'peer', content: msg.content, isMine: false, pubKeyHex: shortKey
-              })
-              sendEvent('lobby.message', {
+              // Only so much from someone I have not answered; what is not kept is not ACKed.
+              if (!keepFrom()) return false
+              return keep('lobby.message', {
                 pinId: pin.id, pubKeyHex, shortKey, peer,
                 claimedName: claimedName(lobbySeenKey(pin, shortKey), pubKeyHex),
                 data: { content: msg.content, isMine: false, timestamp: Date.now() }
-              })
+              }, () => messagesStore.append(pin.value, {
+                from: 'peer', content: msg.content, isMine: false, pubKeyHex: shortKey
+              }))
             }
           })
           if (result === 'stored') await consumeOnce(pin)
         } else if (msg.type === 'file' && typeof msg.data === 'string') {
+          if (!keepFrom()) return
           const shortKey = pubKeyHex.slice(0, 16)
           messagesStore.append(pin.value, {
             from: 'peer', type: 'file', filename: msg.filename, mimeType: msg.mimeType,
@@ -1069,19 +1094,15 @@ export function createApiHandler(ws) {
 
         receiveFrame({
           msg, conn, seen: seenIds, channel: contactSeenKey(contact.id),
-          store: () => {
-            messagesStore.appendContact(contact.id, {
-              from: contact.theirNumber, content: msg.content, isMine: false
-            })
-
-            sendEvent('contact.message.received', {
-              contactId: contact.id,
-              peer,
-              claimedName: claimedName(contactSeenKey(contact.id), peer.key),
-              // The message's own id: `listen --exec` hands it on (exec-pending.js).
-              data: { content: msg.content, isMine: false, timestamp: Date.now(), ...(isFrameId(msg.id) ? { messageId: msg.id } : {}) }
-            })
-          }
+          store: () => keep('contact.message.received', {
+            contactId: contact.id,
+            peer,
+            claimedName: claimedName(contactSeenKey(contact.id), peer.key),
+            // The message's own id: `listen --exec` hands it on (exec-pending.js).
+            data: { content: msg.content, isMine: false, timestamp: Date.now(), ...(isFrameId(msg.id) ? { messageId: msg.id } : {}) }
+          }, () => messagesStore.appendContact(contact.id, {
+            from: contact.theirNumber, content: msg.content, isMine: false
+          }))
         })
       })
 

@@ -130,22 +130,30 @@ await test('both new, long PIN: nothing to confirm', async () => {
   assert.equal((await a.call('send_message', { pin, content: 'yo', wait_seconds: 20 })).status, 'delivered')
 })
 
+// Without a proof the operator waits for a decision; with a false one it is closed at once and
+// never listed (swarm.js).
 const forgeries = {
-  'says nothing about a proof': () => [hello, message('evil')],
-  'proves only the topic': (topic) => conn => [createProof({ key: topic }, conn), hello, message('evil')],
-  'a made-up proof': () => () => [JSON.stringify({ version: '1', type: 'proof', mac: 'ab'.repeat(32) }), message('evil')],
-  'silent at first': () => conn => { setTimeout(() => { try { conn.write(message('evil')) } catch {} }, 1000); return [] }
+  'says nothing about a proof': [() => [hello, message('evil')], 'waits'],
+  'proves only the topic': [(topic) => conn => [createProof({ key: topic }, conn), hello, message('evil')], 'closed'],
+  'a made-up proof': [() => () => [JSON.stringify({ version: '1', type: 'proof', mac: 'ab'.repeat(32) }), message('evil')], 'closed'],
+  'silent at first': [() => conn => { setTimeout(() => { try { conn.write(message('evil')) } catch {} }, 1000); return [] }, 'waits']
 }
-for (const [name, make] of Object.entries(forgeries)) {
-  await test(`operator first, ${name}: waits, and the real person still gets in`, async () => {
+for (const [name, [make, outcome]] of Object.entries(forgeries)) {
+  await test(`operator first, ${name}: ${outcome}, and the real person still gets in`, async () => {
     topics.length = 0
     const { address, pin } = await a.call('create_pin', {})
     assert.ok(topics.some(t => t.equals(channelSecret(split(address).number, pin))), 'control: the operator knows the topic')
     const topic = channelSecret(split(address).number, pin)
     const made = make(topic)
     const evil = await operator(topic, typeof made === 'function' ? made : () => made)
-    const seen = await until(() => waiting(a, evil.key), 'the operator to be listed')
-    assert.match(seen.first_contact, /could be whoever runs the relay/)
+    if (outcome === 'waits') {
+      const seen = await until(() => waiting(a, evil.key), 'the operator to be listed')
+      assert.match(seen.first_contact, /whoever runs a relay/)
+    } else {
+      await until(() => evil.opened > 0, 'the operator to connect')
+      await sleep(2000)
+      assert.equal(await waiting(a, evil.key), undefined, 'never listed')
+    }
     assert.equal((await b.call('send_message', { to: address, content: 'real', wait_seconds: 40 })).status, 'delivered')
     const inbox = texts(await a.call('check_inbox'))
     assert.match(inbox, /"real"/)
@@ -161,7 +169,9 @@ await test('operator sends our own proof back, and passes on the real person\'s:
   const topic = channelSecret(split(address).number, pin)
   const mirror = await operator(topic, () => [])
   mirror.ondata = (conn, d) => { try { conn.write(d); conn.write(message('evil')) } catch {} }
-  await until(() => waiting(a, mirror.key), 'the mirror to be listed')
+  await until(() => mirror.opened > 0, 'the mirror to connect')
+  await sleep(2000)
+  assert.equal(await waiting(a, mirror.key), undefined, 'closed, never listed')
   await mirror.swarm.destroy()
   // In the middle: the real person's version reaches the operator's server, not the agent.
   const { address: address2, pin: pin2 } = await a.call('create_pin', {})

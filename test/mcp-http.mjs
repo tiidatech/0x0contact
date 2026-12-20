@@ -225,6 +225,15 @@ await test('without the password there is only one answer, whatever is asked', a
   }
 })
 
+await test('a request from a web browser (with an Origin) gets nothing, even with the password', async () => {
+  for (const origin of ['https://evil.example', 'http://127.0.0.1:8790', 'null']) {
+    const answer = await post(served.url, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_inbox', arguments: {} } }), { Origin: origin })
+    assert.strictEqual(answer.status, 403)
+    assert.doesNotMatch(await answer.text(), /pins/)
+  }
+  assert.strictEqual((await post(`${served.local}/mcp`, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_inbox', arguments: {} } }), { Authorization: `Bearer ${served.token}`, Origin: 'https://evil.example' })).status, 403)
+})
+
 await test('odd requests with the password do not stop the server', async () => {
   assert.strictEqual((await fetch(served.url)).status, 405)
   assert.strictEqual((await fetch(served.url, { method: 'DELETE' })).status, 405)

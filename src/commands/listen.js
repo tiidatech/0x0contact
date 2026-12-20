@@ -7,7 +7,7 @@ import { createHello, safeWrite } from '../core/legacy-ack.js'
 import { parsePushCapFrame } from '../core/push-cap.js'
 import { deviceCode, parseNameFrame, writeName } from '../core/peer-name.js'
 import { NO_UDP_LINES } from '../core/network-check.js'
-import { admitPeer } from '../core/peer-gate.js'
+import { admitPeer, pinProofOf } from '../core/peer-gate.js'
 import { scheduleAt } from '../core/expiry.js'
 import { replySender } from '../core/lobby-replies.js'
 import { normalizePin } from '../core/uri.js'
@@ -21,6 +21,7 @@ import * as pushCaps from '../storage/push-caps.js'
 import * as receiverLock from '../storage/receiver-lock.js'
 import * as queueStore from '../storage/queue.js'
 import { myName } from '../storage/profile.js'
+import { mayKeepFrom } from '../core/public-pin-intake.js'
 import { admitRequester, receiveMessage, unrefTimer } from './chat.js'
 import { openEngine } from './send.js'
 import { contactEventOf, contactMessageLine, createReporter, pinMessageEvent } from './listen-report.js'
@@ -85,7 +86,7 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
 
   // --exec runs first for what was received while it did not run: by `send`, `chat`, `pipe`, or by
   // a listen killed before its command finished. With --pin, only what came on that PIN.
-  const wanted = event => !pinFilter || event.pin === pinFilter
+  const wanted = event => !filterValue || event.pin === filterValue
   const earlier = report.runPending(wanted)
   if (earlier) note(`// --exec: ${earlier} message(s) received while it did not run`)
 
@@ -151,13 +152,17 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
       // A public PIN takes every requester, each in a thread of its own with its own decision
       // (one denied in `c0x0 web` is closed here before anything is written or kept); any other
       // PIN belongs to the first device that used it (ADR 0012).
+      let pinProofOfPeer = null
       if (pin.type === 'lobby') {
         if (!admitRequester(topic, conn)) return
       } else {
-        const { peer, rejected } = admitPeer({ channelId: topic.toString('hex'), conn, peerInfo })
+        const { peer, rejected, first } = admitPeer({ channelId: topic.toString('hex'), conn, peerInfo })
+        if (peer) pinProofOfPeer = pinProofOf(peer)
         if (rejected && !turnedAway.has(rejected)) {
           turnedAway.add(rejected)
-          note(`// [${labelText(pin.label) || pin.value}] another device is waiting. check with them; to let it in, stop this listen and run: c0x0 web`)
+          note(first
+            ? `// [${labelText(pin.label) || pin.value}] a device that did not prove it knows the PIN is waiting (it may be an older 0x0). check with them; to let it in, stop this listen and run: c0x0 web`
+            : `// [${labelText(pin.label) || pin.value}] another device is waiting. check with them; to let it in, stop this listen and run: c0x0 web`)
         }
         if (!peer) return
       }
@@ -240,15 +245,18 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
           const display = printable(msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`, { block: true })
           report({
             line: chalk.gray(`[${time}] ${label}: `) + chalk.hex('#aaaaaa')(display),
-            event: pinMessageEvent({ pin, msg, name, pubKeyHex })
+            event: pinMessageEvent({ pin, msg, name, pubKeyHex, pinProof: pinProofOfPeer })
           })
         }
         // A message is ACKed once stored, and a resend of one already stored is only ACKed
         // again (ADR 0010). Files are stored as they come, without a receipt (as in the engine).
+        // On a public PIN, only so much from someone I have not answered (public-pin-intake.js);
+        // what is not kept (or could not be written) is not acknowledged.
+        const keep = () => !(isLobby && pubKeyHex) || mayKeepFrom({ pin, channelId: topic.toString('hex'), key: pubKeyHex })
         if (msg.type === 'message') {
-          if (receiveMessage({ msg, conn, channel, store }) !== 'stored') return
+          if (receiveMessage({ msg, conn, channel, store: () => { try { if (!keep()) return false; store() } catch { return false } } }) !== 'stored') return
         } else {
-          store()
+          try { if (!keep()) return; store() } catch { return }
         }
 
         if (pin.expiry === 'once') await stop({ revoke: true })

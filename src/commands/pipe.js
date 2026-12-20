@@ -11,7 +11,7 @@ import { createAckSender } from '../core/legacy-ack.js'
 import { parsePushCapFrame } from '../core/push-cap.js'
 import { deviceCode, parseNameFrame, writeName } from '../core/peer-name.js'
 import { NO_UDP_TEXT } from '../core/network-check.js'
-import { PEER_REFUSED, admitPeer, createPeerGate } from '../core/peer-gate.js'
+import { PEER_REFUSED, PEER_UNPROVEN, admitPeer, createPeerGate } from '../core/peer-gate.js'
 import { NUMBER_RE, PIN_RE } from '../core/uri.js'
 import { scheduleAt } from '../core/expiry.js'
 import { queueReply, replySender } from '../core/lobby-replies.js'
@@ -25,6 +25,7 @@ import * as receiverLock from '../storage/receiver-lock.js'
 import * as trustStore from '../storage/trust.js'
 import { myName } from '../storage/profile.js'
 import { openChatHistory } from './chat-history.js'
+import { mayKeepFrom } from '../core/public-pin-intake.js'
 import { admitRequester, chatChannel, receiveMessage, unrefTimer } from './chat.js'
 import { jsonLine, receivedEvent } from './listen-report.js'
 import * as execPending from '../storage/exec-pending.js'
@@ -156,10 +157,12 @@ export async function cmdPipe(theirNumber, pin) {
   // else's address does a changed device end it (below).
   const turnedAway = new Set()
   const admitOwn = (conn, peerInfo) => {
-    const { peer, rejected } = admitPeer({ channelId, conn, peerInfo })
+    const { peer, rejected, first } = admitPeer({ channelId, conn, peerInfo })
     if (rejected && !turnedAway.has(rejected)) {
       turnedAway.add(rejected)
-      emit({ type: 'peer_waiting', device: deviceCode(rejected), message: 'another device is waiting. check with them; to let it in, end this pipe and run: c0x0 web' })
+      emit({ type: 'peer_waiting', device: deviceCode(rejected), ...(first ? { first_contact: true } : {}), message: first
+        ? 'a device that did not prove it knows the PIN is waiting (it may be an older 0x0). check with them; to let it in, end this pipe and run: c0x0 web'
+        : 'another device is waiting. check with them; to let it in, end this pipe and run: c0x0 web' })
     }
     return !!peer
   }
@@ -170,10 +173,10 @@ export async function cmdPipe(theirNumber, pin) {
 
   const admit = createPeerGate({
     topic,
-    onRefused: async () => {
+    onRefused: async ({ first }) => {
       if (channelStopped) return
       await stopChannel()
-      emit({ type: 'error', code: 'PEER_CHANGED', message: PEER_REFUSED })
+      emit({ type: 'error', code: 'PEER_CHANGED', message: first ? `${PEER_UNPROVEN}. check with them, then allow it: c0x0 web` : PEER_REFUSED })
       process.exit(1)
     }
   })
@@ -299,10 +302,13 @@ export async function cmdPipe(theirNumber, pin) {
       }
       // A message is ACKed once stored, and a resend of one already stored is only ACKed again.
       // Files are stored as they come, without a receipt (as in the engine).
+      // On a public PIN, only so much from someone I have not answered (public-pin-intake.js);
+      // what is not kept (or could not be written) is not acknowledged.
+      const keep = () => !(isPublic && pubKeyHex) || mayKeepFrom({ pin: localPin, channelId: topic.toString('hex'), key: pubKeyHex })
       if (msg.type === 'message') {
-        if (receiveMessage({ msg, conn, channel, store }) !== 'stored') return
+        if (receiveMessage({ msg, conn, channel, store: () => { try { if (!keep()) return false; store() } catch { return false } } }) !== 'stored') return
       } else {
-        store()
+        try { if (!keep()) return; store() } catch { return }
       }
 
       if (localPin?.expiry === 'once') await stopChannel({ revoke: true })
@@ -333,6 +339,14 @@ export async function cmdPipe(theirNumber, pin) {
         emit({ type: 'error', code: 'NOT_LET_IN', message: 'their side closed the connection at once: their device may not have let this one in' })
       }
     })
+  })
+
+  // Closed by their side before it said anything, not even its proof of the PIN: it did not let
+  // this device in (or is an older version that turned it away at once).
+  swarm.on('closed-before-proof', () => {
+    if (channelStopped || activeConn || toldTurnedAway) return
+    toldTurnedAway = true
+    emit({ type: 'error', code: 'NOT_LET_IN', message: 'their side closed the connection at once: their device may not have let this one in' })
   })
 
   swarm.network.settled.then((state) => {

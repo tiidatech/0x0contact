@@ -56,7 +56,7 @@ function parseRelayUrl (text) {
 }
 
 class RelaySwarm extends EventEmitter {
-  // prepare(conn, ready): what happens on a connection before it is handed over
+  // prepare(conn, ready, info): what happens on a connection before it is handed over
   constructor (Hyperswarm, { seed, url, prepare = (conn, ready) => ready() }) {
     super()
     this.keyPair = RelayedDHT.keyPair(seed)
@@ -104,7 +104,7 @@ class RelaySwarm extends EventEmitter {
       stream.on('close', () => socket.terminate())
       const dht = new RelayedDHT(stream)
       this._inner = new this._Hyperswarm({ dht, keyPair: this.keyPair })
-      this._inner.on('connection', (conn, info) => this._prepare(conn, () => this.emit('connection', conn, info)))
+      this._inner.on('connection', (conn, info) => this._prepare(conn, () => this.emit('connection', conn, info), info))
       for (const entry of this._joined) this._start(entry)
     })
   }

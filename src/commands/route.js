@@ -1,5 +1,6 @@
 import chalk from 'chalk'
 import { buildInvitation, parseInvitation, rootKeyPair, routeKeyPair } from '../core/identity-v2.js'
+import '../core/net-init.js' // before any DHT node: a sandbox may refuse to watch network interfaces
 import { openRoute, sendToInvitation } from '../core/route-v2.js'
 import { parseMessage } from '../core/message.js'
 import * as rootIdentity from '../storage/root-identity.js'
