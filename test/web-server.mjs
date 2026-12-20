@@ -22,7 +22,7 @@ Object.assign(process.env, {
   ZX0_WEB_CHAT: 'off',
   ZX0_PUBLIC_RELAYS: '',
   ZX0_RELAY: '',
-  ZX0_PUSH: ''
+  ZX0_PUSH: 'off'
 })
 
 const identityStore = await import('../src/storage/identity.js')

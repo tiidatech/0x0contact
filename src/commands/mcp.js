@@ -8,6 +8,7 @@ import { DEFAULT_PORT, startMcpHttp } from '../mcp/http.js'
 import { urlToken } from '../storage/url-token.js'
 import * as receiverLock from '../storage/receiver-lock.js'
 import { checkConnectFiles } from '../storage/connect-files.js'
+import { ownerApproves } from '../core/safe-mode.js'
 
 const mcpToken = urlToken('mcp')
 
@@ -27,8 +28,9 @@ export function stopper(stopFirst, shutdown) {
   return stop
 }
 
-export async function cmdMcp({ safe = false, http, url, newToken = false } = {}) {
-  if (http !== undefined) return serveHttp({ safe, port: http === true ? undefined : http, url, newToken })
+export async function cmdMcp({ safe = false, http, url, newToken = false, ownerApproves: ownerFlag = false } = {}) {
+  const owner = ownerApproves({ flag: ownerFlag, safe })
+  if (http !== undefined) return serveHttp({ safe, owner, port: http === true ? undefined : http, url, newToken })
   if (url || newToken) exitWith('// --url and --new-token go with --http')
 
   // stdout carries the MCP protocol; anything else written there would corrupt it.
@@ -41,7 +43,7 @@ export async function cmdMcp({ safe = false, http, url, newToken = false } = {})
   // Safe Mode leaves public PINs alone, so `approve` may still answer there (receiver-lock.js).
   receiverLock.acquireOrExit({ command: 'mcp', isPublic: !safe })
 
-  const { newServer, start, shutdown } = createMcpAgent({ version, safe })
+  const { newServer, start, shutdown } = createMcpAgent({ version, safe, ownerApproves: owner })
   const stop = stopper(() => {}, shutdown)
 
   const transport = new StdioServerTransport()
@@ -53,7 +55,7 @@ export async function cmdMcp({ safe = false, http, url, newToken = false } = {})
 }
 
 // For an AI that runs somewhere else: 0x0 stays on this machine, the AI connects to it over HTTPS.
-async function serveHttp({ safe, port = DEFAULT_PORT, url, newToken }) {
+async function serveHttp({ safe, owner, port = DEFAULT_PORT, url, newToken }) {
   const base = url && publicBase(url)
   identityStore.loadOrCreate()
   checkConnectFiles()
@@ -70,7 +72,7 @@ async function serveHttp({ safe, port = DEFAULT_PORT, url, newToken }) {
     }
     process.exit(1)
   }
-  const agent = createMcpAgent({ version, safe, remote: true })
+  const agent = createMcpAgent({ version, safe, remote: true, ownerApproves: owner })
   const { newServer, undelivered } = agent
   const server = await startMcpHttp({ newServer, undelivered, currentToken: mcpToken.load, port }).catch(error => {
     if (error.code !== 'EADDRINUSE') throw error
@@ -85,6 +87,7 @@ async function serveHttp({ safe, port = DEFAULT_PORT, url, newToken }) {
   console.log('// connector URL. it is a password: whoever has it can read and send your messages')
   console.log(`${base ?? local}/mcp/${token}`)
   if (!safe) console.log('// without --safe, that includes stored history')
+  if (owner) console.log('// only you let a new device in: c0x0 devices')
   console.log('// new URL, old one stops working: --new-token. ctrl+c to stop')
   await agent.start()
 }

@@ -103,7 +103,7 @@ await test('a paced connection is paused past the pace and resumed later', async
 const root = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-receive-limits-'))
 const testnet = await createTestnet(3)
 const bootstrap = testnet.bootstrap
-const env = { ZX0_TEST_BOOTSTRAP: bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '', FORCE_COLOR: '0' }
+const env = { ZX0_TEST_BOOTSTRAP: bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off', FORCE_COLOR: '0' }
 const procs = []
 const swarms = []
 

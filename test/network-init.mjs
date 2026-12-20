@@ -23,7 +23,7 @@ const FIXTURE = path.join(here, 'fixtures/no-network.cjs')
 const root = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-netinit-'))
 const testnet = await createTestnet(3)
 
-const WORKING = { ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '' }
+const WORKING = { ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off' }
 const sandbox = fail => ({ ...WORKING, NETINIT_FAIL: fail, NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${FIXTURE}"`.trim() })
 const NO_WATCH = sandbox('interfaces')
 const NO_UDP = sandbox('interfaces,udp')

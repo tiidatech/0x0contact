@@ -4,7 +4,7 @@
  * `push-cap` frame. A `c0x0 mcp` agent stores it and, when a message for that peer is still
  * unacknowledged ~8 s after it was queued and the peer is offline, posts exactly one notify to
  * a local stub relay (ZX0_PUSH_RELAY), not again within 60 s. `cap: null` removes it, and
- * nothing is sent unless ZX0_PUSH=on.
+ * nothing is sent with ZX0_PUSH=off.
  */
 
 import assert from 'assert'
@@ -126,24 +126,27 @@ const ROUTE_C = '5'.repeat(64)
 const SECRET_C = '6'.repeat(64)
 const CAP_C = `0x0push3.${ROUTE_C}.${SECRET_C}`
 
+// The bot sends with the default (no ZX0_PUSH at all): it wakes phones that allow it.
+const { ZX0_PUSH: _on, ...defaults } = env
 const [bot, quiet] = await Promise.all([
-  startAgent('push-bot', { env }),
-  startAgent('push-quiet', { env: { ...env, ZX0_PUSH: '' } })
+  startAgent('push-bot', { env: defaults }),
+  startAgent('push-quiet', { env: { ...env, ZX0_PUSH: 'off' } })
 ])
 cleanup.push(() => bot.stop(), () => quiet.stop())
 
 console.log('\nOpt-in push, sender side (ADR 0011, local testnet and stub relay)')
 
 try {
-  await test('sending is off unless ZX0_PUSH=on; relay URL from the environment', () => {
+  await test('sending is on unless ZX0_PUSH=off (as in the apps); relay URL from the environment', () => {
     assert.strictEqual(pushRelayUrl({}), PUSH_RELAY_URL)
     assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'http://127.0.0.1:9/' }), 'http://127.0.0.1:9')
     assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'https://relay.example/' }), 'https://relay.example')
     assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'http://relay.example' }), PUSH_RELAY_URL, 'no secret over plain http')
     assert.strictEqual(pushRelayUrl({ ZX0_PUSH_RELAY: 'http://127.0.0.1.evil.example' }), PUSH_RELAY_URL)
-    assert.strictEqual(pushSendingEnabled({}), false)
-    assert.strictEqual(pushSendingEnabled({ ZX0_PUSH: 'off' }), false)
+    assert.strictEqual(pushSendingEnabled({}), true)
+    assert.strictEqual(pushSendingEnabled({ ZX0_PUSH: '' }), true)
     assert.strictEqual(pushSendingEnabled({ ZX0_PUSH: 'on' }), true)
+    for (const off of ['off', 'OFF', '0', 'no', 'false', ' off ']) assert.strictEqual(pushSendingEnabled({ ZX0_PUSH: off }), false, off)
   })
 
   await test('a stored capability gets exactly one notify ~8 s after a message waits for an offline peer', async () => {
@@ -215,7 +218,7 @@ try {
     assert.strictEqual(openPreview(previewCrypto, previewCrypto.x25519KeyPair().secretKey, notify.body.payload), null)
   })
 
-  await test('without ZX0_PUSH=on the capability is stored but nothing is ever sent', async () => {
+  await test('with ZX0_PUSH=off the capability is stored but nothing is ever sent', async () => {
     const pinValue = 'dead01'
     const number = '0x0-555-0000-0102'
     const topic = channelSecret(number, pinValue)

@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { hashPin } from '../src/core/pin.js'
 
 const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-pins-commands-'))
@@ -14,7 +15,7 @@ const DATA = path.join(HOME, '.0x0')
 const ENV = {
   ...process.env,
   HOME, USERPROFILE: HOME, APPDATA: HOME,
-  ZX0_HOME: '', ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '', FORCE_COLOR: '0'
+  ZX0_HOME: '', ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off', FORCE_COLOR: '0'
 }
 
 let failed = 0
@@ -293,6 +294,42 @@ test('pin rotate says where the earlier messages are, and read of the old value 
   assert.match(old, /welcome bee/)
   const fresh = pinOf(ok('pin', 'new', '-l', 'quiet'))
   assert.doesNotMatch(ok('pin', 'rotate', fresh), /earlier messages/)
+})
+
+console.log('short pins')
+
+const SHORT_LINE = /^\/\/ 1 of your pins is short \(older\): anyone who sees where it is used can find it\. make a new one with c0x0 pin rotate <pin> and give the new address$/m
+
+test('without short pins, no line about them', () => {
+  for (const args of [['pin', 'list'], ['whoami'], ['status']]) assert.doesNotMatch(ok(...args), /short/, args.join(' '))
+  assert.equal(JSON.parse(ok('status', '--json')).shortPins, 0)
+})
+
+test('an older short pin is tagged in pin list and whoami, and said once in them, status and setup', () => {
+  const pins = readJson('pins.json')
+  const model = pins.find(p => p.isActive && p.type === 'direct')
+  writeJson('pins.json', [...pins, { ...model, id: crypto.randomUUID(), value: 'a1b2c3', valueHash: hashPin('a1b2c3'), label: 'older', type: 'direct' }])
+  for (const args of [['pin', 'list'], ['whoami']]) {
+    const out = ok(...args)
+    assert.match(out.split('\n').find(l => l.includes('a1b2c3') && !l.includes('https')), /older  short$/, args.join(' '))
+    assert.equal(out.split('\n').filter(l => / short$/.test(l)).length, 1, `${args.join(' ')}: only the short one`)
+    assert.match(out, SHORT_LINE, args.join(' '))
+  }
+  const status = ok('status')
+  assert.match(status, SHORT_LINE)
+  assert.doesNotMatch(status, /a1b2c3/, 'status names no pin')
+  assert.equal(JSON.parse(ok('status', '--json')).shortPins, 1)
+  assert.match(ok('setup', '-l', 'fresh'), SHORT_LINE)
+  assert.equal(JSON.parse(ok('setup', '--json')).short_pins, 1)
+})
+
+test('pin rotate puts a long one in its place, and the hint goes away', () => {
+  const out = ok('pin', 'rotate', 'a1b2c3')
+  const now = /new\s+([0-9a-f]+)/.exec(out)[1]
+  assert.equal(now.length, 16)
+  assert.match(ok('pin', 'list'), /older/)
+  for (const args of [['pin', 'list'], ['whoami'], ['status']]) assert.doesNotMatch(ok(...args), /short/, args.join(' '))
+  assert.equal(JSON.parse(ok('setup', '--json')).short_pins, undefined)
 })
 
 fs.rmSync(HOME, { recursive: true, force: true })

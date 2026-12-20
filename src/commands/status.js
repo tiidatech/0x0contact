@@ -8,6 +8,7 @@ import * as receiverLock from '../storage/receiver-lock.js'
 import * as receiverStatus from '../storage/receiver-status.js'
 import * as pauseStore from '../storage/pause.js'
 import { publicRelays, relayUrl } from '../core/relay-setting.js'
+import { isShortPin, shortPinsText } from '../core/short-pins.js'
 
 const gray = line => console.log(chalk.gray(line))
 
@@ -58,17 +59,23 @@ export function statusReport(now = Date.now()) {
     relaysOnly: !!beat.relaysOnly,
     connected: Number.isFinite(beat.connected) ? beat.connected : null,
     lastConnectedAt: Number.isFinite(beat.lastConnectedAt) ? beat.lastConnectedAt : null,
-    paused: !!beat.paused
+    paused: !!beat.paused,
+    publicRelays: typeof beat.publicRelays === 'boolean' ? beat.publicRelays : null,
+    relay: typeof beat.relay === 'boolean' ? beat.relay : null
   } : null
+  // Whether public relays or a relay are used: the running receiver's own setting when it told it,
+  // else this command's environment (it may differ from the receiver's).
+  const fromReceiver = heartbeat?.current && heartbeat.publicRelays !== null
 
   return {
     initialized,
     receiver,
     paused: pauseStore.read(now),
     pins: count(() => pinsStore.getActive()),
+    shortPins: count(() => pinsStore.getActive().filter(isShortPin)),
     contacts: count(() => contactsStore.loadAll()),
-    publicRelays: !!publicRelays(),
-    relay: !!relayUrl(),
+    publicRelays: fromReceiver ? heartbeat.publicRelays : !!publicRelays(),
+    relay: fromReceiver ? heartbeat.relay : !!relayUrl(),
     queue: count(() => queueStore.loadAll()),
     execPending: count(() => execPending.list()),
     heartbeat
@@ -94,6 +101,7 @@ export function cmdStatus({ json = false } = {}) {
     gray(`// ${network}, last heartbeat ${ago(heartbeat.ageMs)}`)
   }
   gray(`// ${counted(report.pins, 'active pin(s)')}, ${counted(report.contacts, 'contact(s)')}`)
+  if (report.shortPins) gray(shortPinsText(report.shortPins))
   gray(`// ${counted(report.queue, 'queued message(s)')}, ${counted(report.execPending, '--exec run(s) pending')}`)
   gray(`// public relays ${report.publicRelays ? 'on' : 'off'}${report.relay ? ', through a relay (ZX0_RELAY)' : ''}`)
 }

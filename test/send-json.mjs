@@ -18,7 +18,7 @@ import { startAgent } from './mcp-client.mjs'
 const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
 const root = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-send-json-'))
 const testnet = await createTestnet(3)
-const env = { ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '' }
+const env = { ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off' }
 const blocked = { ...env, ZX0_TEST_BOOTSTRAP: '127.0.0.1:9' }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const tag = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 8)

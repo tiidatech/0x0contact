@@ -8,6 +8,8 @@ import { webChatEnabled } from '../core/webrtc-host.js'
 import { createPin, pinOptionsLine } from './pin.js'
 import { labelText } from '../core/label.js'
 import { publicRelays } from '../core/relay-setting.js'
+import { isShortPin, shortPinsLine } from '../core/short-pins.js'
+import * as pinsStore from '../storage/pins.js'
 
 // First patched release per Node line (the October 2026 security fixes); keep in
 // step with "engines" in package.json.
@@ -58,6 +60,8 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   const webChat = webChatEnabled() ? buildWebChatUrl(identity.number, pin.value) : null
   const mcp = mcpCommands()
   const nodeOk = nodeIsRecommended()
+  // The new PIN is long; older ones of this home may not be.
+  const shortPins = pinsStore.getActive().filter(isShortPin)
 
   if (json) {
     console.log(JSON.stringify({
@@ -70,6 +74,7 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
       expiry: pin.expiry,
       expires_at: pin.expiresAt ? new Date(pin.expiresAt).toISOString() : null,
       created_number: created,
+      ...(shortPins.length ? { short_pins: shortPins.length } : {}),
       mcp,
       node: { version: process.versions.node, recommended: nodeOk }
     }, null, 2))
@@ -94,6 +99,10 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   console.log(chalk.gray('  codex           ') + mcp.codex)
   console.log(chalk.gray('// most clients load a new MCP server in the next session; it listens on this PIN.'))
   console.log(chalk.gray('// without MCP, keep `c0x0 listen` running.'))
+  if (shortPins.length) {
+    console.log()
+    console.log(chalk.gray(shortPinsLine(shortPins)))
+  }
   if (!nodeOk) {
     console.log()
     console.log(chalk.gray(`// node ${process.versions.node} is older than recommended (${MIN_NODE_TEXT}). 0x0 still runs.`))

@@ -15,7 +15,7 @@ function tempHome() {
   temps.push(dir)
   return dir
 }
-const baseEnv = { ...process.env, ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '', ZX0_TEST_BOOTSTRAP: '127.0.0.1:9' }
+const baseEnv = { ...process.env, ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off', ZX0_TEST_BOOTSTRAP: '127.0.0.1:9' }
 const runIn = (home, args, opts = {}) => spawnSync(process.execPath, [bin, ...args], { env: { ...baseEnv, ZX0_HOME: home }, encoding: 'utf8', input: '', ...opts })
 const out = r => r.stdout + r.stderr
 const ADDRESS = ['0x0-111-2222-3333', 'abcdabcdabcdabcd']

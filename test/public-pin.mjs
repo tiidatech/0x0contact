@@ -27,7 +27,7 @@ import { channelSecret } from '../src/core/channel.js'
 const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
 const root = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-public-pin-'))
 const testnet = await createTestnet(3)
-const env = { ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '', FORCE_COLOR: '0' }
+const env = { ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','), ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off', FORCE_COLOR: '0' }
 const procs = []
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 

@@ -180,7 +180,7 @@ async function sendQueued({ json = false } = {}) {
   const refused = new Set()
   channel.on('event', event => {
     if (event.event === 'peer.waiting' && event.contactId) refused.add(event.contactId)
-    // The engine woke a phone for what is waiting here (ZX0_PUSH=on): give it time to come.
+    // The engine woke a phone for what is waiting here (unless ZX0_PUSH=off): give it time to come.
     if (event.event === 'push.notified') {
       spinner.clear()
       gray('// woke a phone. waiting up to 45 s')

@@ -4,6 +4,8 @@ import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import { labelText } from '../core/label.js'
 import { myName } from '../storage/profile.js'
+import { shortPinsLine } from '../core/short-pins.js'
+import { shortTag } from './pin.js'
 
 export async function cmdWhoami() {
   const identity = identityStore.load()
@@ -29,8 +31,13 @@ export async function cmdWhoami() {
     for (const p of pins) {
       const label = p.label ? chalk.white(labelText(p.label)) : chalk.gray('(no label)')
       const tag = p.type === 'lobby' ? chalk.gray('  public') : ''
-      console.log(`  ${chalk.hex('#aaaaaa')(p.value)}  ${label}${tag}`)
+      console.log(`  ${chalk.hex('#aaaaaa')(p.value)}  ${label}${tag}${shortTag(p)}`)
       console.log(chalk.gray(`  ${ownAddress(identity.number, p.value)}`))
+    }
+    const short = shortPinsLine(pins)
+    if (short) {
+      console.log()
+      console.log(chalk.gray(short))
     }
   } else {
     console.log(chalk.gray('// no active pins. make one to share: c0x0 pin new'))

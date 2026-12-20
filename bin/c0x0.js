@@ -229,7 +229,8 @@ function parsePort(value) {
 program
   .command('mcp')
   .description('run as an MCP server over stdio (any MCP client), or over HTTP for an AI that runs elsewhere')
-  .option('--safe', `Agent Safe Mode: ${SAFE_SUMMARY}`)
+  .option('--safe', `Agent Safe Mode: ${SAFE_SUMMARY}; and --owner-approves`)
+  .option('--owner-approves', 'only you let someone in (c0x0 devices, approve, web): the AI cannot allow a device, make a public PIN or answer a requester you did not let in. default with --safe; ZX0_OWNER_APPROVES=off turns it off there')
   .option('--http [port]', 'serve an AI that runs elsewhere (cloud, sandbox) from this machine; default port 8790', parsePort)
   .option('--url <https-url>', 'with --http: the public HTTPS address in front of it, to print the full connector URL')
   .option('--new-token', 'with --http: replace the password in the connector URL')
@@ -286,6 +287,22 @@ program
   .command('requests')
   .description('show who wrote to your public PINs, and whom you replied to')
   .action(cmd('requests', 'cmdRequests'))
+
+const devices = program
+  .command('devices')
+  .description('devices and requesters waiting for your decision, on your PINs and the addresses you message')
+  .option('--json', 'machine-readable output')
+  .action(cmd('devices', 'cmdDevices'))
+
+devices
+  .command('allow <key>')
+  .description('let a waiting device in (the key as c0x0 devices shows it, 16 characters or all 64)')
+  .action(cmd('devices', 'cmdDevicesAllow'))
+
+devices
+  .command('deny <key>')
+  .description('keep a waiting device out from now on')
+  .action(cmd('devices', 'cmdDevicesDeny'))
 
 program
   .command('approve <shortKey> <message>')

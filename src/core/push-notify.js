@@ -1,6 +1,7 @@
 // Sender side of opt-in push (docs/adr/0011, P0.3): ask the relay to show a generic alert on
 // a peer that gave me its capability. The CLI never registers for notifications itself.
-// Off unless ZX0_PUSH=on: the relay is a preview until its independent review (C1).
+// On unless ZX0_PUSH=off, as in the apps: whether anyone is woken is the recipient's choice
+// (only a phone that turned notifications on gives a capability; without one nothing is sent).
 // ZX0_PUSH_RELAY overrides the relay URL.
 // When the peer's push-cap frame asked for a preview, the notify carries `payload`: the newest
 // waiting message (or only the peer's tag) sealed to the peer's device (push-preview.js). The
@@ -15,7 +16,7 @@ const previewCrypto = createSodiumPreviewCrypto(sodium, { alloc: n => Buffer.all
 export const PUSH_RELAY_URL = 'https://push.0x0.contact'
 
 export function pushSendingEnabled(env = process.env) {
-  return String(env.ZX0_PUSH ?? '').toLowerCase() === 'on'
+  return !['off', '0', 'no', 'false'].includes(String(env.ZX0_PUSH ?? '').trim().toLowerCase())
 }
 
 export function pushRelayUrl(env = process.env) {

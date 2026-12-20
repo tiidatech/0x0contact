@@ -20,6 +20,8 @@ import { relayUrl, publicRelays } from '../core/relay-setting.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
 import { myName } from '../storage/profile.js'
 import { LABEL_MAX, cleanLabel } from '../core/label.js'
+import { channelSecret } from '../core/channel.js'
+import * as trustStore from '../storage/trust.js'
 
 const INSTRUCTIONS = `0x0 gives you a private contact address: your number plus a PIN, shared as a link: https://0x0.contact/a#<number>/<pin> (the older form 0x0://<number>/<pin> is also accepted wherever an address is expected).
 - To be reachable: create_pin, then give the returned address to the human or agent who should contact you. A human without 0x0 can use the returned web_chat link instead: it opens a browser chat with you (end-to-end encrypted). Revoke the PIN when the task is done.
@@ -43,6 +45,16 @@ const RELAY_NOTE = '\nYou are connected through a relay, because this network bl
 const PUBLIC_NOTE = '\nPublic relays are on (ZX0_PUBLIC_RELAYS): connections with 0x0 users who also turned them on may pass through relays run by strangers, on PINs of 16 characters only (new PINs have 16; give people a new one rather than an older, shorter one). The relays cannot read messages or pose as a device, but they see this machine\'s IP address, when it talks, and which of its addresses it uses (also an old and a new PIN), and may lose or delay messages.'
 
 const SAFE_NOTE = `\nAgent Safe Mode is on: ${SAFE_SUMMARY}.`
+
+// --owner-approves (the default with --safe): what lets someone in is the owner's to decide.
+const OWNER_NOTE = '\nYour owner decides who is let in: here set_consent with "allowed", create_pin with public, and a reply to a public PIN\'s requester your owner has not let in are refused. When a device waits, tell your owner where (the PIN or address) and the first 16 characters of its key: they run `c0x0 devices` and `c0x0 devices allow <key>` (or use `c0x0 web`) after checking with the person. You may still deny a device (set_consent "denied"), revoke PINs and create direct PINs.'
+const OWNER_ONLY = 'Not changed: here only your owner lets someone in (owner-approves mode). Tell your owner, with where it waits and the first 16 characters of the key'
+const ownerOnly = key => `${OWNER_ONLY} (${key.slice(0, 16)}): they check with the person, then run \`c0x0 devices allow ${key.slice(0, 16)}\` or use \`c0x0 web\`. You can still deny it.`
+const OWNER_PUBLIC = 'Not created: here only your owner makes public PINs (owner-approves mode), since anyone may write to one. Create a PIN for one person or agent, or ask your owner (c0x0 pin new --public).'
+const ownerReply = peer => `Not sent: replying to a public PIN's requester lets them in, and here only your owner does that (owner-approves mode). Tell your owner the requester's key (${peer.slice(0, 16)}): they run \`c0x0 devices allow ${peer.slice(0, 16)}\` or answer with \`c0x0 approve\`. Then you can reply.`
+
+// Shorter PINs were made before 1.8.1 (and by the apps): anyone who sees where one is used can find it.
+const SHORT_PINS_TEXT = 'A PIN with short: true is an older, short one: anyone who sees where it is used can find it, and it proves little on first contact. Suggest your owner replaces it (c0x0 pin rotate <pin>), or give the people on it a new PIN from create_pin and revoke the short one once they moved.'
 
 const PUBLIC_OFF = 'Public PINs are off in Agent Safe Mode. Create a PIN for one person or agent instead.'
 
@@ -131,7 +143,7 @@ function formatHistory(records, limit = records.length) {
 
 // One agent: its PINs, inbox and connections. newServer() gives an MCP server that drives it; stdio needs
 // one, HTTP one per request. `remote` is for HTTP.
-export function createMcpAgent({ version, safe = false, remote = false }) {
+export function createMcpAgent({ version, safe = false, remote = false, ownerApproves = false }) {
   const channel = new LocalChannel()
   // Messages reach the inbox before the engine keeps and acknowledges them: one the limits below
   // refuse is not acknowledged, so it stays waiting on the sender's side instead of being lost.
@@ -249,6 +261,7 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
         type: pin.type === 'lobby' ? 'public' : 'direct',
         expiry: pin.expiry,
         expires_at: iso(pin.expiresAt),
+        ...(pin.value.length < STRONG_PIN ? { short: true } : {}),
         connected: engine.isConnected({ pinId: pin.id }),
         ...(peer ? { peer: sender(peer, engine.peerName({ pinId: pin.id, key: peer.key })) } : {})
       }
@@ -396,7 +409,16 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
 
   const tools = []
   const registerTool = (...tool) => tools.push(tool)
-  const instructions = INSTRUCTIONS + (relayUrl() ? RELAY_NOTE : '') + (publicRelays() ? PUBLIC_NOTE : '') + (remote ? REMOTE_NOTE : '') + (safe ? SAFE_NOTE : '')
+  const instructions = INSTRUCTIONS + (relayUrl() ? RELAY_NOTE : '') + (publicRelays() ? PUBLIC_NOTE : '') + (remote ? REMOTE_NOTE : '') + (safe ? SAFE_NOTE : '') + (ownerApproves ? OWNER_NOTE : '') + `\n${SHORT_PINS_TEXT}`
+
+  // Whether the owner let this requester of a public PIN in (as kept on disk: c0x0 devices, approve
+  // and web decide there, from another process).
+  function requesterAllowed(pin, key) {
+    const number = identityStore.load()?.number
+    if (!number) return false
+    const channelId = channelSecret(number, pin.value).toString('hex')
+    return trustStore.requesters(channelId).some(r => r.key === key && r.consent === 'allowed')
+  }
 
   // Over HTTP each request gets a server of its own, and a client cancels a call with a request of
   // its own: the server that gets it runs nothing, so the call would go on and take the next message
@@ -437,12 +459,13 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
 
   registerTool('whoami', {
     title: 'Show my 0x0 address',
-    description: 'Return this agent\'s 0x0 number and its active PINs with shareable addresses. my_name (only when set, with `c0x0 name`) is the name the people you talk to see. network is "ok", "checking", "no_reply" (UDP seems blocked: see network_problem) or "idle" (nothing to listen on yet). waiting_devices (only present when there are any) lists devices that were turned away and wait for set_consent.',
+    description: 'Return this agent\'s 0x0 number and its active PINs with shareable addresses. my_name (only when set, with `c0x0 name`) is the name the people you talk to see. network is "ok", "checking", "no_reply" (UDP seems blocked: see network_problem) or "idle" (nothing to listen on yet). waiting_devices (only present when there are any) lists devices that were turned away and wait for set_consent. A PIN with short: true is an older, short one that should be replaced. owner_approves: true means only your owner lets devices in (set_consent "allowed" is refused).',
     annotations: { readOnlyHint: true }
   }, async () => json({
     number: identityStore.load()?.number,
     ...(myName() ? { my_name: myName() } : {}),
     pins: activePins(),
+    ...(ownerApproves ? { owner_approves: true } : {}),
     network: engine.networkState(),
     ...tellNetwork(),
     ...tellDevices(waitingDevices()),
@@ -462,6 +485,7 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     label = cleanLabel(label) ?? '' // as stored: the clean-up below looks for it
     if (once && expires) return fail('Use either expires or once, not both.')
     if (safe && isPublic) return fail(PUBLIC_OFF)
+    if (ownerApproves && isPublic) return fail(OWNER_PUBLIC)
     if (safe && !once && !expires) expires = SAFE.defaultExpiry
     const startedAt = Date.now()
     let pin
@@ -542,6 +566,7 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
 
     if (own.type === 'lobby') {
       if (peer?.length !== 64) return fail('This is a public PIN. Pass `peer` (the full key) from the message you are replying to.')
+      if (ownerApproves && !requesterAllowed(own, peer)) return fail(ownerReply(peer))
       const sent = await engine.dispatch({ cmd: 'message.send', pinId: own.id, pubKeyHex: peer, content })
       if (!sent) return fail('Not sent: this requester was denied.')
       // They stay on this public PIN (ADR 0013): the reply waits in the outbox until they connect,
@@ -565,7 +590,7 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
 
   registerTool('set_consent', {
     title: 'Allow or deny a peer',
-    description: 'Decide about a device: one in waiting_devices (it does not have to be connected), or the peer connected now. Pass its full `key` exactly as you were shown it (waiting_devices[].key or sender.key); any other key changes nothing, so a device that came later is never trusted by mistake. "allowed" lets a waiting device in and makes it the known one instead of the old device, and queued messages go to it (use only after the person confirms through another channel); "denied" keeps it out from then on and leaves the known device alone, or disconnects the peer if it is the connected one. Use `to` for an address you message, or `pin` for one of your PINs (plus `peer` for a public PIN requester).',
+    description: 'Decide about a device: one in waiting_devices (it does not have to be connected), or the peer connected now. Pass its full `key` exactly as you were shown it (waiting_devices[].key or sender.key); any other key changes nothing, so a device that came later is never trusted by mistake. "allowed" lets a waiting device in and makes it the known one instead of the old device, and queued messages go to it (use only after the person confirms through another channel); "denied" keeps it out from then on and leaves the known device alone, or disconnects the peer if it is the connected one. Use `to` for an address you message, or `pin` for one of your PINs (plus `peer` for a public PIN requester). With owner_approves (whoami), "allowed" is refused: tell your owner instead.',
     inputSchema: {
       to: z.string().optional().describe('An address you message (https://0x0.contact/a#<number>/<pin> or 0x0://<number>/<pin>)'),
       pin: z.string().regex(PIN_RE).optional(),
@@ -593,6 +618,8 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
       if (own.type === 'lobby' && !peer) return fail('This is a public PIN. Pass `peer` (the full key) of the requester.')
       target = { pinId: own.id, pubKeyHex: peer }
     }
+    // Before looking for the device: the answer does not tell whether such a device waits.
+    if (ownerApproves && consent === 'allowed') return fail(ownerOnly(key))
     const updated = target && engine.setConsent({ ...target, expectedKey: key, consent })
     if (!updated) return fail(`No device with key ${key} is connected or waiting on that channel, so nothing was changed.`)
     return json({ consent: updated.consent, key: updated.key })

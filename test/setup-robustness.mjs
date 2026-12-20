@@ -14,7 +14,7 @@ function tempHome() {
   temps.push(dir)
   return dir
 }
-const baseEnv = { ...process.env, ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '', ZX0_TEST_BOOTSTRAP: '127.0.0.1:9' }
+const baseEnv = { ...process.env, ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off', ZX0_TEST_BOOTSTRAP: '127.0.0.1:9' }
 const runIn = (home, args, env = {}, opts = {}) => spawnSync(process.execPath, [bin, ...args], { env: { ...baseEnv, ZX0_HOME: home, ...env }, encoding: 'utf8', ...opts })
 const out = r => r.stdout + r.stderr
 const noTrace = r => assert.doesNotMatch(out(r), /\n\s+at |Error:/, out(r))

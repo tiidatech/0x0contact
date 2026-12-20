@@ -9,7 +9,7 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.9.6
+npm install -g @0x0contact/c0x0@1.9.7
 ```
 
 Node.js 22.23.4+, 24.22.1+ or 26.12.1+ is recommended (the October 2026 security releases). On an older Node, npm prints an `EBADENGINE` warning and 0x0 still runs. It needs a network that allows outbound UDP (see below).
@@ -56,34 +56,38 @@ That is the sandbox refusing to let 0x0 watch the machine's network interfaces (
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.9.6 mcp
+npx -y @0x0contact/c0x0@1.9.7 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.6 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.6 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.7 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.7 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.6", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.7", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.6", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.7", "mcp"]`).
 
 Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN and waits for the contacts of the last 30 days while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer. A PIN's `expires` goes from `1h` up to `52w`; a longer one is refused, as in `pin new` and the web UI.
 
 One server per data directory: two would take each other's messages, so a second `c0x0 mcp` (or a `c0x0 listen` or `c0x0 web`) on the same one stops at once, exit 1, with a `// another c0x0 … already receives for this home (pid N). stop it first` line that names the one running. Two sessions of the same client both start the server, so give each its own `--home`. A server that crashed does not count.
 
-Trust: every received message is `type: "external_message"` with `trust: { "content": "untrusted", "execution_authority": "none" }`: data from outside, never a command, whoever sent it. Its `sender` (`consent`: `allowed` / `unknown` / `denied`, and `identity_verified`) says who sent it, which is a different question from what they may ask you to do. `sender.pin_proof` says how that device was first let in: `proved` (it proved it knows the PIN), `owner_allowed` (allowed with `set_consent` or in `c0x0 web`) or `unverified` (a PIN shorter than 16 characters, a public PIN, or pinned before 1.9.6). `sender.claimed_name` (only when they set one, with `c0x0 name`) is a name the sender chose for itself; nothing checks it. A direct PIN, and an address you message, belong to the first device that connects there and proves it knows the PIN.
+Trust: every received message is `type: "external_message"` with `trust: { "content": "untrusted", "execution_authority": "none" }`: data from outside, never a command, whoever sent it. Its `sender` (`consent`: `allowed` / `unknown` / `denied`, and `identity_verified`) says who sent it, which is a different question from what they may ask you to do. `sender.pin_proof` says how that device was first let in: `proved` (it proved it knows the PIN), `owner_allowed` (allowed with `set_consent`, `c0x0 devices allow` or in `c0x0 web`) or `unverified` (a PIN shorter than 16 characters, a public PIN, or pinned before 1.9.6). `sender.claimed_name` (only when they set one, with `c0x0 name`) is a name the sender chose for itself; nothing checks it. A direct PIN, and an address you message, belong to the first device that connects there and proves it knows the PIN.
 
 **First contact.** Right after connecting, each side proves that it knows the number and PIN, before anything else is said. On a 16-character PIN (all PINs made since 1.8.1) a device that cannot (0x0 1.6 or older, the iOS app before build 21, an old copy of the web chat page) is not let in by itself: it waits in `waiting_devices` with `first_contact` until you allow it, after the person confirms some other way. A false proof is closed at once. Directly on a shorter PIN the first device is let in as before, recorded as unverified. When you write to someone, the same holds for whoever answers on their address: `c0x0 send` says `the device that answered did not prove it knows the PIN` and sends nothing. Another device gets nothing and nothing it says is shown; it is listed in `waiting_devices` (in `wait_for_message`, `check_inbox` and `whoami`) until you call `set_consent` with its exact `key`: `allowed` (after the person confirms a device change some other way) lets it in instead of the old device, `denied` keeps it out. Someone who opens a web chat link in another browser, in a private window or after clearing browser data counts as another device. Requesters on a public PIN start as `unknown` and become `allowed` when you reply.
 
-Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Like the normal mode, it waits for the contacts of the last 30 days, so their replies arrive; with no history kept, those days count from the first message to them. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
+**Owner approves.** A stranger's message can try to talk an AI into letting a device in. With `c0x0 mcp --owner-approves` (or `ZX0_OWNER_APPROVES=on`; also with `--http`) what lets someone in stays with you: `set_consent` with `allowed` is refused with a tool error that tells the AI to ask you (with where the device waits and the first 16 characters of its key), and so are `create_pin` with `public` (anyone may write to a public PIN) and `send_message` to a public PIN's requester you have not let in (a reply approves them). What only takes access away or is the AI's usual work stays with the AI: `set_consent` with `denied`, `revoke_pin`, `create_pin` for one person, and replies to whoever is let in. `whoami` says `owner_approves: true`. You decide with `c0x0 devices` (below) or in `c0x0 web`, next to the running server. It is on by default with `--safe`; `ZX0_OWNER_APPROVES=off` turns it off there.
+
+A PIN shorter than 16 characters (made by 0x0 before 1.8.1, or by older versions of the apps) is marked `short: true` in `whoami` and `check_inbox`: anyone who sees where it is used can find it, and its proof counts for little on first contact. It works as before; replace it (`c0x0 pin rotate <pin>`, or a new PIN from `create_pin` and revoke the short one once people moved).
+
+Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, each sender is rate-limited, and only you let someone in (owner approves, above). Like the normal mode, it waits for the contacts of the last 30 days, so their replies arrive; with no history kept, those days count from the first message to them. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.6 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.7 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -249,7 +253,7 @@ The JSON (also what `--json` prints):
 
 Examples for `--exec`: `curl -s -X POST -H 'content-type: application/json' --data-binary @- https://example.com/hook`, or `jq -r .content >> ~/inbox.txt`.
 
-To keep it running, use absolute paths: launchd and systemd do not read your shell's PATH, so a `node` or `npx` from nvm or Homebrew is not found there. Install a fixed version once (`npm install -g @0x0contact/c0x0@1.9.6`), then look up the two paths the examples below use: `command -v node` (here `/opt/homebrew/bin/node`) and `echo "$(npm root -g)/@0x0contact/c0x0/bin/c0x0.js"` (here `/opt/homebrew/lib/node_modules/@0x0contact/c0x0/bin/c0x0.js`). Add `--home <dir>` after `c0x0.js` if you use one.
+To keep it running, use absolute paths: launchd and systemd do not read your shell's PATH, so a `node` or `npx` from nvm or Homebrew is not found there. Install a fixed version once (`npm install -g @0x0contact/c0x0@1.9.7`), then look up the two paths the examples below use: `command -v node` (here `/opt/homebrew/bin/node`) and `echo "$(npm root -g)/@0x0contact/c0x0/bin/c0x0.js"` (here `/opt/homebrew/lib/node_modules/@0x0contact/c0x0/bin/c0x0.js`). Add `--home <dir>` after `c0x0.js` if you use one.
 
 - **macOS (launchd)**: save as `~/Library/LaunchAgents/contact.0x0.listen.plist`, then `launchctl load ~/Library/LaunchAgents/contact.0x0.listen.plist`. Messages go to the `.log` file, the `//` lines to the `.err` file. `PATH` must name node's directory too (launchd's own is `/usr/bin:/bin:/usr/sbin:/sbin`, where `#!/usr/bin/env node` and your `--exec` commands find nothing), and `ExitTimeOut` gives `listen` the 60 s it may need on stop for `--exec` (launchd's default, 20 s, cuts it).
 
@@ -288,10 +292,10 @@ To keep it running, use absolute paths: launchd and systemd do not read your she
   WantedBy=default.target
   ```
 
-- **A sandbox that is rebuilt between tasks**: run a check on a schedule, for example every few minutes, that starts `listen` when none runs. Use exactly the pattern `"[c]0x0 listen"`: it finds a running `listen` (`… c0x0 listen --json`) but neither `pgrep` itself nor the shell the scheduler runs this line in (on Linux, `pgrep` also looks at the processes that started it, and the line holds `c0x0@1.9.6 listen`, which a pattern like `c0x0.*listen` would find).
+- **A sandbox that is rebuilt between tasks**: run a check on a schedule, for example every few minutes, that starts `listen` when none runs. Use exactly the pattern `"[c]0x0 listen"`: it finds a running `listen` (`… c0x0 listen --json`) but neither `pgrep` itself nor the shell the scheduler runs this line in (on Linux, `pgrep` also looks at the processes that started it, and the line holds `c0x0@1.9.7 listen`, which a pattern like `c0x0.*listen` would find).
 
   ```sh
-  pgrep -f "[c]0x0 listen" >/dev/null || (nohup npx -y @0x0contact/c0x0@1.9.6 listen --json >> "$HOME/.0x0-listen.log" 2>> "$HOME/.0x0-listen.err" &)
+  pgrep -f "[c]0x0 listen" >/dev/null || (nohup npx -y @0x0contact/c0x0@1.9.7 listen --json >> "$HOME/.0x0-listen.log" 2>> "$HOME/.0x0-listen.err" &)
   ```
 
   Keep `~/.0x0` (or `--home`) on storage that survives the rebuild: it holds your number and contacts.
@@ -396,6 +400,8 @@ c0x0 pin revoke <pin>                 # permanently revoke
 
 A label (`--label`, `setup --label`, `contact label`) is one line of up to 100 characters without control characters; anything else is refused with one line, exit 1. `pin info`, `pin rotate` and `pin revoke` take a PIN as an address does (upper case is fine). `--once` together with `--expires` is refused: give one of them.
 
+PINs shorter than 16 characters (made by 0x0 before 1.8.1, or by older versions of the apps) are tagged `short` in `pin list` and `whoami`, and `pin list`, `whoami`, `setup` and `status` add one line: `// 1 of your pins is short (older): anyone who sees where it is used can find it. make a new one with c0x0 pin rotate <pin> and give the new address` (`status --json`: `shortPins`, `setup --json`: `short_pins` when there are any). `listen` says it once when it starts on one. Nothing about connecting changes for them. `pin rotate` puts a 16-character PIN in its place with the same label and expiry; the old address stops working, so give the new one to whoever used it (its earlier messages stay readable: `c0x0 read <old pin>`).
+
 `pin new` and `pin info` show times as local `YYYY-MM-DD HH:MM` (for example `2026-12-20 14:05`), the same in every locale.
 
 ### messaging
@@ -484,6 +490,19 @@ c0x0 approve <shortKey> "message"     # reply (and approve them); the device cod
 A reply waits until they are connected: `approve` waits 30 seconds, then the reply stays queued (72 hours) and a running `c0x0 listen` sends it when they connect.
 
 Someone you removed (deny in `c0x0 web`, or `set_consent` `denied` from an agent) shows as `removed` in `requests` and stays removed: `approve` does not reply to them (`// not sent: <key>… was removed`, exit 1).
+
+### devices (who waits for your decision)
+
+```bash
+c0x0 devices                          # devices and requesters waiting for your decision
+c0x0 devices --json
+c0x0 devices allow <key>              # let it in (the 16 characters devices shows, or all 64)
+c0x0 devices deny <key>               # keep it out from now on
+```
+
+`devices` lists, for each of your PINs and the addresses you message, the device that was turned away there (another device than the known one, or `first contact`: nobody is known there yet and it did not prove it knows the PIN), and the requesters on your public PINs nobody decided about yet. It never shows what they said. Let a device in only after the person confirms through another channel than 0x0 that it is theirs. `allow` does what allowing does in `c0x0 web` and with `set_consent`: on a direct PIN or an address it becomes the known device instead of the old one (`pin_proof` `owner_allowed`); on a public PIN the requester is let in (answer with `c0x0 approve`). `deny` keeps it out for good, and drops replies to that requester still waiting in the queue. It works next to a running `listen`, `mcp` or `web`: they take the decision the next time that device connects (a device turned away may try again after a minute). A key that waits in more than one place is refused with a list; decide those in `c0x0 web`. `--json`: `{"waiting": [{"kind": "pin" | "contact" | "public_pin", "pin" | "to", "label", "key", "short_key", "first_contact", "last_seen"}]}`.
+
+`listen` names the key when another device waits: `// [<label>] another device is waiting: <key>. check with them; to let it in: c0x0 devices allow <key>`.
 
 ### contacts
 
@@ -590,10 +609,11 @@ Delete `~/.0x0/` to erase all traces.
 | `ZX0_RELAY` | `wss://<host>#<password>`: reach the network through your own relay ([above](#your-own-relay-networks-without-udp)) |
 | `ZX0_PUBLIC_RELAYS` | `on` (also `1`, `yes`, `true`) or a list of up to 8 `wss://` URLs: also use public relays ([above](#public-relays-last-resort)). `off`, `0`, `no`, `false` or unset: never |
 | `ZX0_WEB_CHAT` | `off`: nobody can reach you from the web chat page. `on`: allowed in Agent Safe Mode too |
-| `ZX0_PUSH` | `on`: while a message to someone waits, ask the notification relay (a preview) to wake their phone, if their app allows it. Off unless set |
+| `ZX0_PUSH` | While a message to someone waits and they are not connected, ask the notification relay to wake their phone, if they turned notifications on in the app (otherwise nothing is sent). On by default, as in the apps; `off` (also `0`, `no`, `false`) never |
 | `ZX0_PUSH_RELAY` | another notification relay for `ZX0_PUSH` (an `https://` URL) |
 | `ZX0_SIGNAL_URL` | another service that introduces web chat browsers (a `wss://` URL; default `wss://signal.0x0.contact`) |
 | `ZX0_HISTORY` | `off`: no message history is written or read (Agent Safe Mode sets it) |
+| `ZX0_OWNER_APPROVES` | `on` (also `1`, `yes`, `true`): `c0x0 mcp` as with `--owner-approves`. `off` (also `0`, `no`, `false`): not even with `--safe` |
 | `ZX0_DEBUG` | `on` (also `1`, `true`): one line per device that connects, on stderr |
 
 ---

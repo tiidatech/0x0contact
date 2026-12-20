@@ -13,6 +13,7 @@ import * as pushCaps from '../storage/push-caps.js'
 import * as pushWoken from '../storage/push-woken.js'
 import * as queueStore from '../storage/queue.js'
 import * as seenIds from '../storage/seen-legacy.js'
+import { isShortPin, shortPinsLine } from '../core/short-pins.js'
 
 function requireInit() {
   const identity = identityStore.load()
@@ -58,6 +59,8 @@ function forgetPinState(pinId) {
 }
 
 const publicTag = pin => (pin.type === 'lobby' ? chalk.gray('  public') : '')
+// An older PIN shorter than 16 characters (short-pins.js); shown by pin list and whoami.
+export const shortTag = pin => (isShortPin(pin) ? chalk.gray('  short') : '')
 
 // Creates and stores a PIN; shared by `pin new` and `setup`.
 export function createPin({ label = '', expires, once, lobby = false } = {}) {
@@ -101,8 +104,13 @@ export async function cmdPinList() {
   for (const pin of pins) {
     const label = pin.label ? chalk.white(labelText(pin.label)) : chalk.gray('(no label)')
     const expiry = pin.expiry !== 'none' ? chalk.gray(` [${pin.expiry}]`) : ''
-    console.log(`  ${chalk.hex('#aaaaaa')(pin.value.padEnd(6))}  ${label}${expiry}${publicTag(pin)}`)
+    console.log(`  ${chalk.hex('#aaaaaa')(pin.value.padEnd(6))}  ${label}${expiry}${publicTag(pin)}${shortTag(pin)}`)
     console.log(chalk.gray(`  ${ownAddress(identity.number, pin.value)}`))
+  }
+  const short = shortPinsLine(pins)
+  if (short) {
+    console.log()
+    console.log(chalk.gray(short))
   }
 }
 

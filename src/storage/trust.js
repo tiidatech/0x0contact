@@ -71,10 +71,18 @@ function checkIn(records, channelId, key, firstConsent, pin, how) {
   }
   if (record.key === key) {
     // The known device is here, so nothing has changed after all.
+    let changed = false
     if (record.rejected && record.consent === CONSENT.allowed) {
       delete record.rejected
-      writeDisk(records)
+      changed = true
     }
+    // Pinned before devices proved the PIN (1.9.5 and older), and proving it now: from now on it
+    // counts as proved. A device the owner allowed stays 'owner'.
+    if (how === 'proof' && !record.how) {
+      record.how = 'proof'
+      changed = true
+    }
+    if (changed) writeDisk(records)
     return { consent: record.consent, keyChanged: false, ...(record.how ? { how: record.how } : {}) }
   }
   if (record.denied?.includes(key)) return { consent: CONSENT.denied, keyChanged: true }

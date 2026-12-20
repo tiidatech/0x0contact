@@ -17,7 +17,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-status-pause-'))
 const testnet = await createTestnet(3)
 const env = {
   ZX0_TEST_BOOTSTRAP: testnet.bootstrap.map(n => `${n.host}:${n.port}`).join(','),
-  ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: '',
+  ZX0_WEB_CHAT: 'off', ZX0_PUBLIC_RELAYS: '', ZX0_RELAY: '', ZX0_PUSH: 'off',
   // A pause seen within 0.2 s, and receiver-status.json written every 0.5 s.
   ZX0_TEST_TICK_MS: '200', ZX0_TEST_HEARTBEAT_MS: '500'
 }
@@ -122,6 +122,10 @@ try {
     assert.strictEqual(s.heartbeat.paused, false)
     assert.strictEqual(s.heartbeat.relaysOnly, false)
     assert.ok(s.heartbeat.ageMs < 5_000, JSON.stringify(s))
+    // Public relays and a relay as the receiver uses them, not as the status command's environment says.
+    assert.strictEqual(s.heartbeat.publicRelays, false)
+    const other = spawnSync(process.execPath, [CLI, 'status', '--json'], { encoding: 'utf8', env: { ...process.env, HOME: a.home, USERPROFILE: a.home, APPDATA: a.home, ...env, ZX0_PUBLIC_RELAYS: 'on' } })
+    assert.strictEqual(JSON.parse(other.stdout).publicRelays, false, other.stdout)
     // Written again and again while it runs.
     const at = s.heartbeat.at
     await until(() => a.status().heartbeat.at > at, 'a newer heartbeat')
@@ -144,7 +148,8 @@ try {
     assert.match(r.stdout, /^\/\/ paused until (tomorrow )?\d\d:\d\d/)
     assert.match(r.stdout, new RegExp(`c0x0 listen \\(pid ${listen.proc.pid}\\) stops receiving`))
     await until(() => /\/\/ paused until/.test(listen.err), 'paused line')
-    await until(() => a.status().heartbeat?.paused === true, 'heartbeat paused')
+    // Already written when it says so: status agrees at once.
+    assert.strictEqual(a.status().heartbeat?.paused, true)
     const s = a.status()
     assert.ok(s.paused.until > Date.now() + 9 * 60_000 && s.paused.since <= Date.now(), JSON.stringify(s))
     assert.strictEqual(s.receiver.running, true)

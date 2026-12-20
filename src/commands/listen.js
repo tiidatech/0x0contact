@@ -31,7 +31,8 @@ import { checkConnectFiles } from '../storage/connect-files.js'
 import * as pauseStore from '../storage/pause.js'
 import * as receiverStatus from '../storage/receiver-status.js'
 import { combineStates } from '../core/network-check.js'
-import { publicRelays } from '../core/relay-setting.js'
+import { publicRelays, relayUrl } from '../core/relay-setting.js'
+import { isShortPin } from '../core/short-pins.js'
 
 // PINs made, rotated or revoked and contacts added after the start are picked up this often
 // (a daemon runs for days; `approve` and `pin new` are separate processes).
@@ -106,6 +107,9 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
 
   if (paused) note(pauseStore.pausedLine(paused))
   else note(`// listening on ${countText(pins.length, contacts)}...`)
+  // Said once: older, short PINs work as before (short-pins.js).
+  const shortPins = pins.filter(isShortPin).length
+  if (shortPins) note(`// ${shortPins === 1 ? '1 pin listened on is' : `${shortPins} pins listened on are`} short (older): anyone who sees where ${shortPins === 1 ? 'it' : 'one'} is used can find it. make a new one with c0x0 pin rotate <pin> and give the new address`)
   note('// ctrl+c to stop')
   if (!json) console.log()
 
@@ -161,8 +165,8 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
         if (rejected && !turnedAway.has(rejected)) {
           turnedAway.add(rejected)
           note(first
-            ? `// [${labelText(pin.label) || pin.value}] a device that did not prove it knows the PIN is waiting (it may be an older 0x0). check with them; to let it in, stop this listen and run: c0x0 web`
-            : `// [${labelText(pin.label) || pin.value}] another device is waiting. check with them; to let it in, stop this listen and run: c0x0 web`)
+            ? `// [${labelText(pin.label) || pin.value}] a device that did not prove it knows the PIN is waiting (it may be an older 0x0): ${rejected.slice(0, 16)}. check with them; to let it in: c0x0 devices allow ${rejected.slice(0, 16)}`
+            : `// [${labelText(pin.label) || pin.value}] another device is waiting: ${rejected.slice(0, 16)}. check with them; to let it in: c0x0 devices allow ${rejected.slice(0, 16)}`)
         }
         if (!peer) return
       }
@@ -333,12 +337,14 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
     if (now && !paused) {
       paused = now
       note(pauseStore.pausedLine(now))
+      heartbeat() // at once, so that status agrees before the network is left
       await leaveAll()
     } else if (now) {
       if (now.until !== paused.until) note(pauseStore.pausedLine(now))
       paused = now
     } else if (paused) {
       paused = null
+      heartbeat()
       await joinAll()
     }
     heartbeat()
@@ -369,7 +375,8 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
     const engine = contacts?.engine
     const states = [...pinSwarms].map(swarm => swarm.network?.state()).filter(Boolean)
     if (engine) states.push(engine.networkState())
-    const state = combineStates(states)
+    // Paused: off the network, also while the connections are still being closed.
+    const state = paused ? 'idle' : combineStates(states)
     let relaysOnly = false
     if (publicRelays() && state === 'ok') {
       const usual = [...pinSwarms].map(swarm => swarm.usual?.state()).filter(Boolean)
@@ -385,7 +392,8 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
       said = text
     }
 
-    const status = { network: state, relaysOnly, connected, paused: !!paused, until: paused?.until ?? null }
+    // What this receiver itself uses: status, run with another environment, reports it from here.
+    const status = { network: state, relaysOnly, connected, paused: !!paused, until: paused?.until ?? null, publicRelays: !!publicRelays(), relay: !!relayUrl() }
     const key = JSON.stringify(status)
     if (written && written.key === key && Date.now() - written.at < HEARTBEAT_MS) return
     const at = Date.now()

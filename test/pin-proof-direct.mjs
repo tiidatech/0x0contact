@@ -164,6 +164,29 @@ try {
     await again.close()
   })
 
+  await test('a device pinned before devices proved the PIN counts as proved once it proves it', async () => {
+    const { pin, topic, proof } = await newPin('upgraded')
+    const ann = await device(topic, { proof, texts: ['first'] })
+    await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
+    await ann.close()
+    // As a record written by 1.9.5 or older: no `how`.
+    const file = path.join(agent.home, '.0x0', 'trust.json')
+    const records = JSON.parse(fs.readFileSync(file, 'utf8'))
+    delete records[topic.toString('hex')].how
+    fs.writeFileSync(file, JSON.stringify(records))
+    // Without a proof it stays unverified...
+    const old = await device(topic, { keyPair: ann.keyPair, mode: 'hello', texts: ['no proof yet'] })
+    const a = await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
+    assert.deepStrictEqual(a.messages.map(m => [m.content, m.sender.pin_proof]), [['no proof yet', 'unverified']])
+    await old.close()
+    // ...and once it proves the PIN, it is proved from then on.
+    const now = await device(topic, { keyPair: ann.keyPair, proof, texts: ['with proof'] })
+    const b = await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
+    assert.deepStrictEqual(b.messages.map(m => [m.content, m.sender.pin_proof]), [['with proof', 'proved']])
+    assert.strictEqual(trustOf(agent.home, topic).how, 'proof')
+    await now.close()
+  })
+
   await test('a new device without a proof (hello first) waits: nothing stored, nothing acked; allowed with set_consent', async () => {
     const { pin, topic } = await newPin('old')
     const old = await device(topic, { mode: 'hello', texts: ['from an old one'] })

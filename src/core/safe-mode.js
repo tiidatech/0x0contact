@@ -11,6 +11,18 @@ export const SAFE_SUMMARY = `PINs expire after ${SAFE.defaultExpiry} unless you 
   `no message history is kept or read, web chat is off unless ZX0_WEB_CHAT=on, messages are limited to ` +
   `${SAFE.maxMessageBytes / 1024} KB, and a sender's messages past ${SAFE.messagesPerMinute} a minute are dropped`
 
+// Owner approves (`c0x0 mcp --owner-approves`, ZX0_OWNER_APPROVES=on, and the default with --safe):
+// what lets someone in is left to the owner (`c0x0 devices`, `c0x0 approve`, `c0x0 web`), never to
+// the AI, whom a stranger's message may try to talk into it. The flag wins over the variable;
+// ZX0_OWNER_APPROVES=off turns the --safe default off.
+export function ownerApproves({ flag = false, safe = false, env = process.env } = {}) {
+  if (flag) return true
+  const setting = String(env.ZX0_OWNER_APPROVES ?? '').toLowerCase()
+  if (/^(on|1|yes|true)$/.test(setting)) return true
+  if (/^(off|0|no|false)$/.test(setting)) return false
+  return safe
+}
+
 // Runs before any storage module loads, so the switches below take effect.
 // ZX0_WEB_CHAT=on still allows web chat. The data directory is not changed (the number
 // `setup` gave out must stay the same); use --home / ZX0_HOME to give an agent its own.
