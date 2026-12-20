@@ -42,6 +42,14 @@ export const SHORT_PIN_TEXT = 'This address has a PIN shorter than 16 characters
 // For a queued message to such an address, when we cannot tell whether UDP is the problem.
 export const SHORT_PIN_NOTE = 'This address has a PIN shorter than 16 characters, which public relays (ZX0_PUBLIC_RELAYS) never carry: it can go out over UDP only. If UDP is blocked here, ask the other side for an address with a 16-character PIN (made with 0x0 1.8.1 or later, or with public relays on).'
 
+// Only public relays get through from here, and the link they gave has no public relays mark
+// (uri.js): they cannot be reached from here unless they have public relays on after all.
+export const UNMARKED_LINES = [
+  '// only public relays get through from here, and their address does not say they use them. it is unlikely to reach them',
+  '// ask them to turn on public relays (c0x0: ZX0_PUBLIC_RELAYS=on) and give you their address again: it then has ?r# in it'
+]
+export const UNMARKED_TEXT = 'Only public relays get through from here, and the address given has no public relays mark (?r# in the link), so it is unlikely to reach them. The message stays queued. Ask them to turn on public relays (ZX0_PUBLIC_RELAYS=on for c0x0) and to give their address again: it then has ?r# in it.'
+
 // A public relay can take 20 s to open behind a slow proxy.
 export const PUBLIC_TIMEOUT_MS = 45_000
 

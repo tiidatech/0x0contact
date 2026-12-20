@@ -15,6 +15,7 @@ import createTestnet from 'hyperdht/testnet.js'
 import { startAgent } from './mcp-client.mjs'
 import { PublicSwarm, Pipe, seal, unseal } from '../src/public-relays/swarm.js'
 import { checkUrl, Relay } from '../src/public-relays/nostr.js'
+import { parseAddress, formatAddress } from '../src/core/uri.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 let failed = 0
@@ -572,6 +573,77 @@ await test('an address with a short PIN: said that public relays do not carry it
   assert.equal(long.public_relays, undefined)
 })
 
+await test('the public relays mark: read from a link, written only when asked, ignored by the old forms', () => {
+  const plain = 'https://0x0.contact/a#0x0-123-4567-8901/0123456789abcdef'
+  const marked = 'https://0x0.contact/a?r#0x0-123-4567-8901/0123456789abcdef'
+  assert.deepEqual(parseAddress(plain), { number: '0x0-123-4567-8901', pin: '0123456789abcdef', relays: false })
+  assert.deepEqual(parseAddress(marked), { number: '0x0-123-4567-8901', pin: '0123456789abcdef', relays: true })
+  assert.equal(parseAddress('https://0x0.contact/a/?r=1#0x0-123-4567-8901/0123456789abcdef').relays, true)
+  assert.equal(parseAddress('0x0-123-4567-8901/0123456789abcdef').relays, undefined)
+  assert.equal(parseAddress('0x0://0x0-123-4567-8901/0123456789abcdef').relays, undefined)
+  assert.equal(formatAddress('0x0-123-4567-8901', '0123456789abcdef'), plain)
+  assert.equal(formatAddress('0x0-123-4567-8901', '0123456789abcdef', { relays: true }), marked)
+})
+
+await test('with public relays on, our own addresses carry the mark', async () => {
+  const m = await start('m')
+  const { address } = await m.call('create_pin', {})
+  assert.match(address, /^https:\/\/0x0\.contact\/a\?r#0x0-[\d-]+\/[0-9a-f]{16}$/)
+  const info = await m.call('check_inbox', {})
+  assert.ok(info.pins.every(p => p.address.includes('/a?r#')), JSON.stringify(info.pins))
+  // setup says what the mark means, under the address.
+  const home = path.join(root, 'mark-setup')
+  fs.mkdirSync(home)
+  const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
+  const out = spawnSync(process.execPath, [CLI, 'setup'], { env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ...env }, encoding: 'utf8' }).stdout
+  assert.match(out, /\/a\?r#/)
+  assert.match(out, /without it the address works the same/)
+})
+
+await test('only public relays get through, to an address without the mark: said, and it stays queued', async () => {
+  const u = await start('u')
+  const started = Date.now()
+  const r = await u.call('send_message', { to: 'https://0x0.contact/a#0x0-123-4567-8902/0123456789abcdef', content: 'unmarked', wait_seconds: 12 })
+  assert.equal(r.status, 'queued')
+  assert.match(r.public_relays, /no public relays mark/)
+  assert.ok(Date.now() - started < 20_000)
+  const marked = await u.call('send_message', { to: 'https://0x0.contact/a?r#0x0-123-4567-8903/0123456789abcdef', content: 'marked', wait_seconds: 12 })
+  assert.equal(marked.status, 'queued')
+  assert.equal(marked.public_relays, undefined)
+  // A bare number/PIN says nothing about the mark: nothing is assumed.
+  const bare = await u.call('send_message', { to: '0x0-123-4567-8904/0123456789abcdef', content: 'bare', wait_seconds: 12 })
+  assert.equal(bare.public_relays, undefined)
+})
+
+await test('c0x0 send to an address without the mark, with only public relays: says so without the whole wait', async () => {
+  const home = path.join(root, 'unmarked-sender')
+  fs.mkdirSync(home)
+  const CLI = fileURLToPath(new URL('../bin/c0x0.js', import.meta.url))
+  const options = { env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ...env } }
+  spawnSync(process.execPath, [CLI, 'init'], options)
+  const started = Date.now()
+  const out = await new Promise(resolve => {
+    const p = spawn(process.execPath, [CLI, 'send', 'https://0x0.contact/a#0x0-123-4567-8905/0123456789abcdef', 'hello'], options)
+    let text = ''
+    for (const stream of [p.stdout, p.stderr]) stream.on('data', d => { text += d })
+    p.on('close', () => resolve(text))
+  })
+  assert.match(out, /their address does not say they use them/, out)
+  assert.match(out, /queued for delivery/, out)
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`)
+  const contacts = JSON.parse(fs.readFileSync(path.join(home, '.0x0', 'contacts.json'), 'utf8'))
+  assert.equal((contacts.contacts ?? contacts).find(c => c.theirNumber === '0x0-123-4567-8905').theirRelays, false)
+  // With --json, the reason says it as a code.
+  const json = await new Promise(resolve => {
+    const p = spawn(process.execPath, [CLI, 'send', '--json', 'https://0x0.contact/a#0x0-123-4567-8906/0123456789abcdef', 'hello'], options)
+    let stdout = ''
+    p.stdout.on('data', d => { stdout += d })
+    p.on('close', code => resolve({ code, stdout }))
+  })
+  const result = JSON.parse(json.stdout.trim().split('\n').at(-1))
+  assert.deepEqual([json.code, result.status, result.reason], [0, 'queued', 'relays_only_unmarked'], json.stdout)
+})
+
 await test('without the setting nothing goes to the relays', async () => {
   const before = r1.stats.sockets
   const c = await start('c', { ZX0_PUBLIC_RELAYS: '' })
@@ -579,6 +651,7 @@ await test('without the setting nothing goes to the relays', async () => {
   await sleep(2000)
   assert.equal(r1.stats.sockets, before)
   assert.equal(pin.length, 16) // always, since 1.8.1
+  assert.doesNotMatch((await c.call('check_inbox', {})).pins[0].address, /\?r#/) // no mark either
 })
 
 await test('UDP works too: both ways connect, each message arrives once', async () => {

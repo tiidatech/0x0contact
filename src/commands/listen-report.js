@@ -5,10 +5,12 @@ import { deviceCode } from '../core/peer-name.js'
 import { frameId } from '../core/legacy-ack.js'
 import { printable } from '../core/terminal-text.js'
 import { labelText } from '../core/label.js'
+import { redactEvent } from '../core/redact.js'
 
 // How `c0x0 listen` hands on each message it receives:
 // - to people: one line, as before
-// - --json: one JSON object per line on stdout (the // lines go to stderr)
+// - --json: one JSON object per line on stdout (the // lines go to stderr); with --redact, the
+//   address (`from`) and our own PIN (`pin`) in it are tags (core/redact.js)
 // - --exec "<command>": the command runs once per message, through the shell, with the same JSON
 //   object on its stdin and ZX0_EVENT=message in its environment. The message is never put in the
 //   command line, so nothing in it can change what runs. One at a time, in order; a command that
@@ -39,7 +41,7 @@ export function jsonLine(value) {
   return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + '\n'
 }
 
-export function createReporter({ json = false, exec = null, log = line => console.log(line), warn = line => process.stderr.write(line + '\n'), timeoutMs = EXEC_TIMEOUT_MS, journal = null } = {}) {
+export function createReporter({ json = false, redact = false, exec = null, log = line => console.log(line), warn = line => process.stderr.write(line + '\n'), timeoutMs = EXEC_TIMEOUT_MS, journal = null } = {}) {
   const command = typeof exec === 'string' && exec.trim() ? exec : null
   let chain = Promise.resolve()
   let waiting = 0 // runs queued or running
@@ -108,7 +110,8 @@ export function createReporter({ json = false, exec = null, log = line => consol
   }
 
   function report({ line, event }) {
-    if (json) process.stdout.write(jsonLine(event))
+    // --redact is for what is printed (kept in logs); --exec gets the address, to answer with.
+    if (json) process.stdout.write(jsonLine(redact ? redactEvent(event) : event))
     else log(line)
     if (command) {
       // Kept before the sender is told it arrived (report is called from store()).

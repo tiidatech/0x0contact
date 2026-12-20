@@ -27,10 +27,24 @@ import { contactEventOf, contactMessageLine, createReporter, pinMessageEvent } f
 import * as execPending from '../storage/exec-pending.js'
 import { printable } from '../core/terminal-text.js'
 import { checkConnectFiles } from '../storage/connect-files.js'
+import * as pauseStore from '../storage/pause.js'
+import * as receiverStatus from '../storage/receiver-status.js'
+import { combineStates } from '../core/network-check.js'
+import { publicRelays } from '../core/relay-setting.js'
 
 // PINs made, rotated or revoked and contacts added after the start are picked up this often
 // (a daemon runs for days; `approve` and `pin new` are separate processes).
 const RESCAN_MS = Number(process.env.ZX0_TEST_RESCAN_MS) || 30_000 // shorter in tests
+
+// `c0x0 pause` and `c0x0 resume` are seen within this long, and a change of the network said.
+const TICK_MS = Number(process.env.ZX0_TEST_TICK_MS) || 2_000
+// receiver-status.json is written at least this often (and at once when something in it changed),
+// so `c0x0 status` and a watchdog can tell a listen that works from one that only still runs.
+const HEARTBEAT_MS = Number(process.env.ZX0_TEST_HEARTBEAT_MS) || 30_000
+
+const countText = (pins, contacts) => contacts?.recent.length
+  ? `${pins} pin(s) and ${contacts.recent.length} contact(s)`
+  : `${pins} pin(s)`
 
 // Whether a PIN listened on is still the active one. A pins.json that cannot be read right now
 // (see the re-scan) does not stop it: that is decided once it can be read again.
@@ -38,10 +52,10 @@ function stillActive(pin) {
   try { return pinsStore.isCurrentActive(pin) } catch { return true }
 }
 
-export async function cmdListen({ pin: pinFilter, json = false, exec = null } = {}) {
-  // Each message as a line for people, or as JSON (--json), and to a command of the user's (--exec),
-  // kept in the home until it ran there (exec-pending.js).
-  const report = createReporter({ json, exec, journal: execPending })
+export async function cmdListen({ pin: pinFilter, json = false, redact = false, exec = null } = {}) {
+  // Each message as a line for people, or as JSON (--json, with --redact its addresses as tags),
+  // and to a command of the user's (--exec), kept in the home until it ran there (exec-pending.js).
+  const report = createReporter({ json, redact, exec, journal: execPending })
   // Until it is listening, a reader of stdout that went away only ends it (see shutdown below).
   let stopping = false
   let shutdown = () => process.exit(0)
@@ -62,6 +76,9 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
     note(`// pin ${pinFilter} not found, or no longer active. see: c0x0 pin list`)
     process.exit(1)
   }
+  // With --pin, the PIN as kept (the value given may have been written another way).
+  const filterValue = pinFilter ? pins[0].value : null
+  const wantedPin = pin => !filterValue || pin.value === filterValue
   // A second receiver on this home would take some of the messages (receiver-lock.js). The lock
   // says which PINs this one receives on, so `approve` leaves only those to it.
   receiverLock.acquireOrExit({ command: 'listen', pins: pinFilter ? pins.map(pin => pin.id) : null }, note)
@@ -74,9 +91,11 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
 
   // The contacts talked to lately are waited for too (unless one PIN was asked for): what they
   // have for us arrives once we are connected, so their address is looked on every 30 s at most.
-  const contacts = pinFilter ? null : await listenContacts(report)
+  // A listen started during a pause (c0x0 pause) waits paused: it holds the lock, joins nothing.
+  let paused = pauseStore.read()
+  let contacts = pinFilter || paused ? null : await listenContacts(report)
 
-  if (pins.length === 0 && !contacts?.recent.length) {
+  if (!paused && pins.length === 0 && !contacts?.recent.length) {
     note('// nothing to wait for: no active pins, and no one written to in the last 30 days')
     note('// make a pin: c0x0 pin new')
     await contacts?.engine.shutdown().catch(() => {})
@@ -84,10 +103,8 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
     process.exit(0)
   }
 
-  const count = contacts?.recent.length
-    ? `${pins.length} pin(s) and ${contacts.recent.length} contact(s)`
-    : `${pins.length} pin(s)`
-  note(`// listening on ${count}...`)
+  if (paused) note(pauseStore.pausedLine(paused))
+  else note(`// listening on ${countText(pins.length, contacts)}...`)
   note('// ctrl+c to stop')
   if (!json) console.log()
 
@@ -96,8 +113,11 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
   // queued for them goes out on the connection held here (lobby-replies.js).
   const replySenders = new Map() // conn → sender
   let network = null // every PIN is on the same network, so the first one speaks for all
+  const pinSwarms = new Set() // of the PINs listened on, for the heartbeat
+  const liveConns = new Set() // devices let in on my PINs, connected now
+  let lastConnectedAt = null
 
-  for (const pin of pins) startPin(pin)
+  if (!paused) for (const pin of pins) startPin(pin)
 
   function startPin(pin) {
     const topic = channelSecret(identity.number, pin.value)
@@ -112,6 +132,7 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
       expiryTimer = null
       try { if (revoke && pinsStore.isCurrentActive(pin)) pinsStore.revoke(pin.id) } catch {}
       running.delete(`${pin.id}:${pin.valueHash}`)
+      pinSwarms.delete(swarm)
       await swarm?.destroy().catch(() => {})
     }
     running.set(`${pin.id}:${pin.valueHash}`, stop)
@@ -140,6 +161,9 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
         }
         if (!peer) return
       }
+      liveConns.add(conn)
+      lastConnectedAt = Date.now()
+      conn.on('close', () => liveConns.delete(conn))
 
       const pubKeyHex = conn.remotePublicKey?.toString('hex') ?? null
       const isLobby = pin.type === 'lobby'
@@ -232,7 +256,16 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
     }
     swarm = openChannel(topic, pinProof(identity.number, pin.value), onConnection)
     keepAnnounced(swarm, swarm.join(topic, { server: true, client: true }))
-    network ??= swarm.network
+    pinSwarms.add(swarm)
+    if (!network) watchNetwork(network = swarm.network)
+  }
+
+  // What is said when the network does not answer, or answers again. Once per start (and resume).
+  function watchNetwork(network) {
+    network.onRecovered(() => note('// network reached. listening'))
+    network.settled.then((state) => {
+      if (state === 'no_reply') for (const line of NO_UDP_LINES) note(line)
+    })
   }
 
   // What another process queued for a requester connected here goes out at once.
@@ -244,12 +277,21 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
   // A damaged pins.json (another process writing it, a disk problem) is said once; the PINs
   // already listened on stay, and it is read again next time.
   let damaged = false
-  const rescan = setInterval(() => void rescanOnce().catch(() => {}), RESCAN_MS)
+  // A rescan, a pause and a resume one after the other: a rescan that waits for contacts while a
+  // pause leaves the network would join them again behind its back.
+  let transition = Promise.resolve()
+  const serial = fn => { transition = transition.then(fn).catch(() => {}) }
+  const rescan = setInterval(() => serial(rescanOnce), RESCAN_MS)
   rescan.unref?.()
   async function rescanOnce() {
+    if (stopping) return
+    if (paused) {
+      report.runPending(wanted) // what `send` received meanwhile still runs, as when listen is down
+      return
+    }
     let active
     try {
-      active = pinsStore.getActive().filter(pin => !pinFilter || pin.value === pinFilter)
+      active = pinsStore.getActive().filter(wantedPin)
       damaged = false
     } catch (error) {
       if (!damaged) note(`// ${String(error?.message ?? error).split('\n')[0]}. still listening on the pins found before`)
@@ -272,10 +314,77 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
     report.runPending(wanted)
   }
 
-  network?.onRecovered(() => note('// network reached. listening'))
-  network?.settled.then((state) => {
-    if (state === 'no_reply') for (const line of NO_UDP_LINES) note(line)
-  })
+  // Pausing leaves the network for my PINs and the contacts (others' sends wait on their side, as
+  // when this machine is off) but keeps the process and the receiver lock: a watchdog sees it
+  // running, and no other receiver takes the home meanwhile. Not unref'd: while paused nothing else
+  // keeps the process alive.
+  const tick = setInterval(() => serial(tickOnce), TICK_MS)
+  async function tickOnce() {
+    if (stopping) return
+    const now = pauseStore.read()
+    if (now && !paused) {
+      paused = now
+      note(pauseStore.pausedLine(now))
+      await leaveAll()
+    } else if (now) {
+      if (now.until !== paused.until) note(pauseStore.pausedLine(now))
+      paused = now
+    } else if (paused) {
+      paused = null
+      await joinAll()
+    }
+    heartbeat()
+  }
+
+  async function leaveAll() {
+    const engine = contacts?.engine
+    contacts = null
+    network = null
+    said = null
+    const leave = Promise.all([...[...running.values()].map(stop => stop()), engine?.shutdown().catch(() => {})])
+    await Promise.race([leave, new Promise(resolve => setTimeout(resolve, 3_000).unref())])
+  }
+
+  async function joinAll() {
+    let active = []
+    try { active = pinsStore.getActive().filter(wantedPin) } catch {} // damaged: the rescan says so
+    for (const pin of active) startPin(pin)
+    if (!pinFilter) contacts = await listenContacts(report)
+    note(`// resumed. listening on ${countText(active.length, contacts)}`)
+  }
+
+  // receiver-status.json, and a line when the network's state changes afterwards. Not for what the
+  // first check comes to: a working listen stays quiet, and one without UDP says so (watchNetwork).
+  let said = null
+  let written = null
+  function heartbeat() {
+    const engine = contacts?.engine
+    const states = [...pinSwarms].map(swarm => swarm.network?.state()).filter(Boolean)
+    if (engine) states.push(engine.networkState())
+    const state = combineStates(states)
+    let relaysOnly = false
+    if (publicRelays() && state === 'ok') {
+      const usual = [...pinSwarms].map(swarm => swarm.usual?.state()).filter(Boolean)
+      if (engine) usual.push(engine.usualState())
+      relaysOnly = combineStates(usual) === 'no_reply'
+    }
+    const connected = liveConns.size + (engine?.connectedContacts() ?? 0)
+    if (connected) lastConnectedAt = Date.now()
+
+    const text = state === 'ok' && relaysOnly ? 'ok, through public relays only' : state
+    if (state !== 'idle' && state !== 'checking' && text !== said) {
+      if (said !== null) note(`// network: ${text}`)
+      said = text
+    }
+
+    const status = { network: state, relaysOnly, connected, paused: !!paused, until: paused?.until ?? null }
+    const key = JSON.stringify(status)
+    if (written && written.key === key && Date.now() - written.at < HEARTBEAT_MS) return
+    const at = Date.now()
+    receiverStatus.write({ pid: process.pid, at, ...status, lastConnectedAt })
+    written = { key, at }
+  }
+  heartbeat()
 
   // ctrl+c, or the stop signal of launchd / systemd: nothing more is received, then the --exec
   // runs for what was already received (and ACKed, so never sent again) still happen, for up to
@@ -290,6 +399,7 @@ export async function cmdListen({ pin: pinFilter, json = false, exec = null } = 
     if (!json) console.log()
     note('// stopping...')
     clearInterval(rescan)
+    clearInterval(tick)
     stopQueueWatch()
     // Leaving the network can take long when it does not answer; nothing is lost by not waiting
     // more than 3 s for it. The --exec runs below are waited for on their own.

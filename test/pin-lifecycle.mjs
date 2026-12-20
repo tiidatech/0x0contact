@@ -347,6 +347,7 @@ const stubs = {
   },
   '../core/label.js': label,
   '../core/network-check.js': { combineStates },
+  '../core/relay-setting.js': { publicRelays: () => null },
   '../core/channel.js': { channelSecret },
   '../core/pin-proof.js': { pinProof: () => null },
   '../core/message.js': { createMessage, createFileMessage, createPinMigrate, parseMessage },

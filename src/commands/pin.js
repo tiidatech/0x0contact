@@ -1,7 +1,8 @@
 import chalk from 'chalk'
 import { generatePin } from '../core/pin.js'
 import { EXPIRY_HINT, durationMs, parseExpiry } from '../core/expiry.js'
-import { formatAddress, normalizePin } from '../core/uri.js'
+import { normalizePin } from '../core/uri.js'
+import { ownAddress, MARK_LINE } from '../core/own-address.js'
 import { localDateTime } from '../core/terminal-text.js'
 import { LABEL_LINE, cleanLabel, labelText } from '../core/label.js'
 import * as pinsStore from '../storage/pins.js'
@@ -78,11 +79,12 @@ export async function cmdPinNew(opts = {}) {
   console.log(chalk.gray('// new pin created'))
   console.log()
   console.log(chalk.gray('pin     ') + chalk.hex('#aaaaaa')(pin.value))
-  console.log(chalk.gray('address ') + chalk.white(formatAddress(identity.number, pin.value)))
+  console.log(chalk.gray('address ') + chalk.white(ownAddress(identity.number, pin.value)))
   if (pin.label) console.log(chalk.gray('label   ') + chalk.white(labelText(pin.label)))
   if (pin.type === 'lobby') console.log(chalk.gray('type    public'))
   if (pin.expiry !== 'none') console.log(chalk.gray('expiry  ') + chalk.gray(pin.expiry))
   if (pin.expiresAt) console.log(chalk.gray('expires ') + chalk.gray(localDateTime(pin.expiresAt)))
+  if (ownAddress(identity.number, pin.value).includes('/a?r#')) console.log(chalk.gray(MARK_LINE))
 }
 
 export async function cmdPinList() {
@@ -100,7 +102,7 @@ export async function cmdPinList() {
     const label = pin.label ? chalk.white(labelText(pin.label)) : chalk.gray('(no label)')
     const expiry = pin.expiry !== 'none' ? chalk.gray(` [${pin.expiry}]`) : ''
     console.log(`  ${chalk.hex('#aaaaaa')(pin.value.padEnd(6))}  ${label}${expiry}${publicTag(pin)}`)
-    console.log(chalk.gray(`  ${formatAddress(identity.number, pin.value)}`))
+    console.log(chalk.gray(`  ${ownAddress(identity.number, pin.value)}`))
   }
 }
 
@@ -130,7 +132,7 @@ export async function cmdPinRotate(typed) {
   }
   console.log()
   console.log(chalk.gray('// share the new address with your contact to continue'))
-  console.log(chalk.white(formatAddress(identity.number, newValue)))
+  console.log(chalk.white(ownAddress(identity.number, newValue)))
 }
 
 export async function cmdPinRevoke(typed) {
@@ -161,7 +163,7 @@ export async function cmdPinInfo(typed) {
   console.log(chalk.gray('// pin_info'))
   console.log()
   console.log(chalk.gray('value    ') + chalk.hex('#aaaaaa')(pin.value))
-  console.log(chalk.gray('address  ') + chalk.white(formatAddress(identity.number, pin.value)))
+  console.log(chalk.gray('address  ') + chalk.white(ownAddress(identity.number, pin.value)))
   console.log(chalk.gray('label    ') + chalk.white(labelText(pin.label) || '(none)'))
   console.log(chalk.gray('type     ') + chalk.gray(pin.type === 'lobby' ? 'public' : 'direct'))
   console.log(chalk.gray('expiry   ') + chalk.gray(pin.expiry))

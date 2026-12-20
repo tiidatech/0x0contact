@@ -141,6 +141,8 @@ test('createPinMigrate() — JSON 文字列', () => {
 section('Unit: core/uri.js (address link + legacy form)')
 const uri = await import('../src/core/uri.js')
 const NUM = '0x0-293-4471-0038'
+// The number and PIN of an address (links also say whether they carry the public relays mark).
+const np = a => a && { number: a.number, pin: a.pin }
 
 test('formatAddress() — https://0x0.contact/a#<number>/<pin>', () => {
   assert.strictEqual(uri.formatAddress(NUM, 'c0ffee'), 'https://0x0.contact/a#0x0-293-4471-0038/c0ffee')
@@ -158,7 +160,7 @@ test('parseAddress() — link form variants', () => {
     'https://0x0.contact/a#0x0-293-4471-0038%2Fc0ffee',
     'https://0x0.contact/a#%30x0-293-4471-0038/c0ffee',
     '  https://0x0.contact/a#0x0-293-4471-0038/c0ffee\n'
-  ]) assert.deepStrictEqual(uri.parseAddress(text), want, text)
+  ]) assert.deepStrictEqual(np(uri.parseAddress(text)), want, text)
 })
 
 test('parseAddress() — as the apps take it: full-width, upper case, spaces, dash look-alikes', () => {
@@ -172,7 +174,7 @@ test('parseAddress() — as the apps take it: full-width, upper case, spaces, da
     // As `c0x0 listen --json` reports `from`.
     '0x0-293-4471-0038/c0ffee',
     ' 0X0-293-4471-0038/C0FFEE '
-  ]) assert.deepStrictEqual(uri.parseAddress(text), want, text)
+  ]) assert.deepStrictEqual(np(uri.parseAddress(text)), want, text)
 })
 
 test('normalizeNumber() / normalizePin() — typed number and PIN', () => {
@@ -212,7 +214,8 @@ test('parseAddress() — rejects other hosts, paths, bad numbers/PINs, v2 invita
 })
 
 test('parseAddress(formatAddress()) — round trip', () => {
-  assert.deepStrictEqual(uri.parseAddress(uri.formatAddress(NUM, 'a3f9')), { number: NUM, pin: 'a3f9' })
+  assert.deepStrictEqual(uri.parseAddress(uri.formatAddress(NUM, 'a3f9')), { number: NUM, pin: 'a3f9', relays: false })
+  assert.deepStrictEqual(uri.parseAddress(uri.formatAddress(NUM, 'a3f9', { relays: true })), { number: NUM, pin: 'a3f9', relays: true })
 })
 
 test('createPing() — JSON 文字列', () => {

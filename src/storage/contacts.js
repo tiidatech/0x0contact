@@ -74,6 +74,11 @@ export function updatePublicKey(id, hexStr) {
   return update(id, { peerPublicKey: hexStr })
 }
 
+// Whether the link they last gave carries the public relays mark (core/uri.js).
+export function updateRelays(id, theirRelays) {
+  return update(id, { theirRelays })
+}
+
 export function updatePin(id, theirPin) {
   ensureHistoryMigrated() // old history is found by the old PIN
   return update(id, { theirPin })

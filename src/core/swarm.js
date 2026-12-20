@@ -25,8 +25,11 @@ export function createSwarm(topic, proof, { own = false } = {}) {
   const relays = proof.strong ? publicRelays() : null
   // Someone else's short PIN, with public relays on: say why, if UDP does not answer.
   const shortPin = !own && !proof.strong && !!publicRelays()
+  const usual = swarm
   if (relays) swarm = new BothSwarm([swarm, new PublicSwarm({ seed, relays, own, prepare: (conn, ready) => exchangeProofs(conn, proof, ready) })])
   swarm.network = watchNetwork(swarm, relays ? { timeoutMs: PUBLIC_TIMEOUT_MS } : undefined)
+  // The usual way alone: with public relays on, whether only they get through from here.
+  swarm.usual = relays && !relayUrl() ? watchNetwork(usual) : swarm.network
   swarm.network.lines = shortPin ? SHORT_PIN_LINES : NO_UDP_LINES
   swarm.network.text = shortPin ? SHORT_PIN_TEXT : NO_UDP_TEXT
   return swarm

@@ -1,5 +1,5 @@
 import chalk from 'chalk'
-import { formatAddress } from '../core/uri.js'
+import { ownAddress } from '../core/own-address.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import { labelText } from '../core/label.js'
@@ -30,7 +30,7 @@ export async function cmdWhoami() {
       const label = p.label ? chalk.white(labelText(p.label)) : chalk.gray('(no label)')
       const tag = p.type === 'lobby' ? chalk.gray('  public') : ''
       console.log(`  ${chalk.hex('#aaaaaa')(p.value)}  ${label}${tag}`)
-      console.log(chalk.gray(`  ${formatAddress(identity.number, p.value)}`))
+      console.log(chalk.gray(`  ${ownAddress(identity.number, p.value)}`))
     }
   } else {
     console.log(chalk.gray('// no active pins. make one to share: c0x0 pin new'))

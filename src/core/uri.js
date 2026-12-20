@@ -1,5 +1,9 @@
 // A 0x0 address is a number plus a PIN. It is shared as a link:
 //   https://0x0.contact/a#<number>/<pin>
+// An owner who has public relays on (ZX0_PUBLIC_RELAYS, or the app's setting) shares
+//   https://0x0.contact/a?r#<number>/<pin>
+// so that someone whose network lets only public relays out can tell, before waiting, whether
+// they can reach it. The mark only informs: it turns nothing on. Older versions ignore it.
 // The number and PIN ride in the URL fragment, which browsers never send to a server.
 // The older form 0x0://<number>/<pin> is still accepted as input everywhere, and so is the bare
 // <number>/<pin> that `c0x0 listen --json` reports as `from`.
@@ -61,10 +65,12 @@ function parseLink(text) {
   if (!ADDRESS_HOSTS.has(url.hostname) || !ADDRESS_PATHS.has(url.pathname)) return null
   const fragment = decode(url.hash.slice(1))
   const m = fragment && FRAGMENT_RE.exec(fragment)
-  return m ? { number: m[1], pin: m[2] } : null
+  return m ? { number: m[1], pin: m[2], relays: url.searchParams.has(RELAYS_MARK) } : null
 }
 
 // Splits an address in any of these forms into { number, pin } without checking their formats.
+// A link also says whether it carries the public relays mark (relays: true or false); the other
+// forms cannot carry it (relays is left out: not known).
 export function parseUri(text) {
   if (typeof text !== 'string') return null
   const legacy = LEGACY_RE.exec(text)
@@ -82,12 +88,17 @@ export function parseAddress(text) {
   if (!parsed) return null
   const number = normalizeNumber(parsed.number)
   const pin = normalizePin(parsed.pin)
-  return NUMBER_RE.test(number) && PIN_RE.test(pin) ? { number, pin } : null
+  if (!NUMBER_RE.test(number) || !PIN_RE.test(pin)) return null
+  return parsed.relays === undefined ? { number, pin } : { number, pin, relays: parsed.relays }
 }
 
-// The shareable link for an address.
-export function formatAddress(number, pin) {
-  return `${ADDRESS_BASE}#${number}/${pin}`
+// The query key of the public relays mark: https://0x0.contact/a?r#<number>/<pin>.
+export const RELAYS_MARK = 'r'
+
+// The shareable link for an address; with relays, the mark that its owner has public relays on.
+// Without options it is also how an address is compared (MCP `from`, contacts): never marked.
+export function formatAddress(number, pin, { relays = false } = {}) {
+  return `${ADDRESS_BASE}${relays ? `?${RELAYS_MARK}` : ''}#${number}/${pin}`
 }
 
 // The older 0x0://number/pin form, for clients released before the link form.

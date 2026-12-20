@@ -1,6 +1,6 @@
 {
   "name": "@0x0contact/c0x0",
-  "version": "1.9.4",
+  "version": "1.9.5",
   "mcpName": "io.github.EijiAC24/0x0",
   "description": "P2P contact channel for AI agents and humans. MCP server + CLI. No accounts, no API keys: share a disposable number + PIN, revoke when done.",
   "keywords": [
@@ -48,7 +48,7 @@
     "build:web": "vite build web-ui --configLoader runner",
     "dev:web": "vite web-ui",
     "typecheck": "tsc --noEmit -p web-ui/tsconfig.json",
-    "test": "node test/run.mjs && node test/web-security.mjs && node test/web-server.mjs && node test/human-identity-migration.mjs && node test/migration-preflight.mjs && node test/web-ui-state.mjs && node test/pin-lifecycle.mjs && node test/trust-store.mjs && node test/identity-v2.mjs && node test/route-v2.mjs && node test/legacy-ack.mjs && node test/peer-trust.mjs && node test/waiting-device.mjs && node test/network-check.mjs && node test/first-contact.mjs && node test/shared-node.mjs && node test/pin-proof.mjs && node test/relay-dht.mjs && node test/relay.mjs && node test/public-relays.mjs && node test/oneshot-frames.mjs && node test/daemons.mjs && node test/send-engine.mjs && node test/public-pin.mjs && node test/pins-commands.mjs && node test/push.mjs && node test/peer-name.mjs && node test/backup-restore.mjs && node test/number-generation.mjs && node test/renew.mjs && node test/setup-robustness.mjs && node test/cli-robustness.mjs && node test/cli-round3.mjs && node test/agent-trust.mjs && node test/mcp.mjs && node test/mcp-http.mjs"
+    "test": "node test/run.mjs && node test/web-security.mjs && node test/web-server.mjs && node test/human-identity-migration.mjs && node test/migration-preflight.mjs && node test/web-ui-state.mjs && node test/pin-lifecycle.mjs && node test/trust-store.mjs && node test/identity-v2.mjs && node test/route-v2.mjs && node test/legacy-ack.mjs && node test/peer-trust.mjs && node test/waiting-device.mjs && node test/network-check.mjs && node test/first-contact.mjs && node test/shared-node.mjs && node test/pin-proof.mjs && node test/relay-dht.mjs && node test/relay.mjs && node test/public-relays.mjs && node test/oneshot-frames.mjs && node test/daemons.mjs && node test/send-engine.mjs && node test/send-json.mjs && node test/public-pin.mjs && node test/pins-commands.mjs && node test/push.mjs && node test/peer-name.mjs && node test/backup-restore.mjs && node test/number-generation.mjs && node test/renew.mjs && node test/setup-robustness.mjs && node test/cli-robustness.mjs && node test/cli-round3.mjs && node test/status-pause.mjs && node test/agent-trust.mjs && node test/mcp.mjs && node test/mcp-http.mjs"
   },
   "dependencies": {
     "@hyperswarm/secret-stream": "^6.9.1",

@@ -1,6 +1,7 @@
 import chalk from 'chalk'
 import { createRequire } from 'node:module'
-import { formatAddress, buildLegacyUri, buildWebChatUrl } from '../core/uri.js'
+import { buildLegacyUri, buildWebChatUrl } from '../core/uri.js'
+import { ownAddress, MARK_LINE } from '../core/own-address.js'
 import * as identityStore from '../storage/identity.js'
 import { DATA_DIR } from '../storage/home.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
@@ -53,7 +54,7 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   }
   const { identity, created } = identityStore.loadOrCreate()
   const pin = createPin({ label, expires, once })
-  const address = formatAddress(identity.number, pin.value)
+  const address = ownAddress(identity.number, pin.value)
   const webChat = webChatEnabled() ? buildWebChatUrl(identity.number, pin.value) : null
   const mcp = mcpCommands()
   const nodeOk = nodeIsRecommended()
@@ -86,6 +87,7 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
     ? '// anyone with this address can message you; people without 0x0 can use the web chat link.'
     : '// anyone with this address can message you.'))
   if (publicRelays()) console.log(chalk.gray('// public relays are on: whoever uses them to reach you needs them on too (ZX0_PUBLIC_RELAYS=on).'))
+  if (address.includes('/a?r#')) console.log(chalk.gray(MARK_LINE))
   console.log(chalk.gray('// to receive, register the MCP server:'))
   console.log(chalk.gray('  any MCP client  ') + mcp.any)
   console.log(chalk.gray('  claude code     ') + mcp.claude)

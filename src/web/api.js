@@ -2,6 +2,7 @@ import path from 'path'
 import { randomUUID } from 'crypto'
 import { createSwarm, keepAnnounced, openChannel } from '../core/swarm.js'
 import { combineStates } from '../core/network-check.js'
+import { publicRelays } from '../core/relay-setting.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { createMessage, createFileMessage, parseMessage } from '../core/message.js'
@@ -319,7 +320,7 @@ export function createApiHandler(ws) {
   function initData() {
     const identity = identityStore.load()
     if (!identity) return null
-    return { number: identity.number, inbox: buildInbox(), contacts: buildContacts(), prefs: { theme: 'dark' } }
+    return { number: identity.number, relays: !!publicRelays(), inbox: buildInbox(), contacts: buildContacts(), prefs: { theme: 'dark' } }
   }
 
   // What another process of this home queued (send, approve) goes out on a connection held here:
@@ -563,7 +564,11 @@ export function createApiHandler(ws) {
         const safeNumber = validateNumber(normalizeNumber(msg.theirNumber))
         const safePin = validatePin(normalizePin(msg.theirPin))
         if (!safeNumber || !safePin) return
-        const contact = contactsStore.create({ theirNumber: safeNumber, theirPin: safePin, label: validateLabel(msg.label) ?? '' })
+        let contact = contactsStore.create({ theirNumber: safeNumber, theirPin: safePin, label: validateLabel(msg.label) ?? '' })
+        // Whether the link they gave carries the public relays mark (uri.js); kept from the latest link.
+        if (typeof msg.theirRelays === 'boolean' && contact.theirRelays !== msg.theirRelays) {
+          contact = contactsStore.updateRelays(contact.id, msg.theirRelays) ?? contact
+        }
         reply('chat.started', { contactId: contact.id, data: contact })
         sendEvent('contacts.list', { data: buildContacts() })
         // With what still waits in the outbox, shown as queued until it is delivered.
@@ -1303,7 +1308,27 @@ export function createApiHandler(ws) {
     return combineStates(entries.map(entry => entry.swarm?.network?.state()).filter(Boolean))
   }
 
+  // True when public relays answer and the usual way does not: from here, only someone who has
+  // public relays on can be reached.
+  function relaysOnly() {
+    if (!publicRelays() || networkState() !== 'ok') return false
+    const entries = [...connections.values(), ...lobbyConnections.values(), ...contactConnections.values()]
+    return combineStates(entries.map(entry => entry.swarm?.usual?.state()).filter(Boolean)) === 'no_reply'
+  }
+
+  // The usual way alone (without public relays), as networkState says it: `c0x0 listen` combines
+  // it with its own PINs' to tell whether only public relays get through.
+  function usualState() {
+    const entries = [...connections.values(), ...lobbyConnections.values(), ...contactConnections.values()]
+    return combineStates(entries.map(entry => entry.swarm?.usual?.state()).filter(Boolean))
+  }
+
+  // How many contacts (of those waited for) are connected right now.
+  function connectedContacts() {
+    return [...contactConnections.values()].filter(entry => entry.conn).length
+  }
+
   // In-process callers (the MCP server) drive the same engine without a WebSocket.
-  return { dispatch, shutdown, initData, listen, listenAll, listenContacts, announced, networkState, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
+  return { dispatch, shutdown, initData, listen, listenAll, listenContacts, announced, networkState, relaysOnly, usualState, connectedContacts, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
 }
 

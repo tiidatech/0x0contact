@@ -1,6 +1,7 @@
 import chalk from 'chalk'
 import qrcode from 'qrcode-terminal'
-import { formatAddress, normalizePin } from '../core/uri.js'
+import { normalizePin } from '../core/uri.js'
+import { ownAddress } from '../core/own-address.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import { labelText } from '../core/label.js'
@@ -22,7 +23,7 @@ export function cmdQr(pin) {
     process.exit(1)
   }
 
-  const uri = formatAddress(identity.number, pin)
+  const uri = ownAddress(identity.number, pin)
 
   console.log()
   log(`// ${uri}`)

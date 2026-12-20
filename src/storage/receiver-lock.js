@@ -99,6 +99,17 @@ export function holder() {
   return raw === null ? null : live(raw)
 }
 
+// What the lock file says and whether it still counts (`c0x0 status`): { lock, live }, or null when
+// there is none. A lock left by a process that is gone is `live: false` (the next receiver takes it).
+export function inspect() {
+  const raw = readRaw()
+  if (raw === null) return null
+  let lock
+  try { lock = JSON.parse(raw) } catch { return { lock: null, live: false } }
+  if (!lock || typeof lock !== 'object') return { lock: null, live: false }
+  return { lock, live: lock.pid === process.pid || !!live(raw) }
+}
+
 // Whether `lock` (a holder) receives on `pin`.
 export function serves(lock, pin) {
   if (!lock || !pin) return false

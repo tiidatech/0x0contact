@@ -44,6 +44,8 @@ interface PeerInfo {
 
 interface State {
   number: string
+  // Public relays are on here: our addresses carry the mark (core/uri.js).
+  relays?: boolean
   inbox: PinEntry[]
   contacts: Contact[]
   activePin: PinEntry | null
@@ -347,7 +349,8 @@ function awaitingConsent() {
 }
 
 function pinAddress(pin: PinEntry) {
-  return formatAddress(state.number, pin.value)
+  // As core/own-address.js: public relays never carry PINs shorter than 16 characters.
+  return formatAddress(state.number, pin.value, { relays: !!state.relays && pin.value.length >= 16 })
 }
 
 function statusText(status: State['peerStatus'][string], kind: 'pin' | 'contact') {
@@ -814,7 +817,7 @@ function attachEvents() {
     if (address) ({ number: theirNumber, pin: theirPin } = address)
     const label = (document.getElementById('connect-label') as HTMLInputElement)?.value.trim() || ''
     if (!theirNumber || !theirPin) return
-    ws.send('chat.start', { theirNumber, theirPin, label })
+    ws.send('chat.start', { theirNumber, theirPin, label, ...(address?.relays !== undefined ? { theirRelays: address.relays } : {}) })
   })
 
   // PIN menu actions
@@ -939,8 +942,9 @@ function tooLong(content: string) {
 
 // ===== WebSocket Events =====
 ws.on('init', (msg: unknown) => {
-  const m = msg as { data: { number: string; inbox: PinEntry[]; contacts: Contact[]; prefs: { theme: string } } }
+  const m = msg as { data: { number: string; relays?: boolean; inbox: PinEntry[]; contacts: Contact[]; prefs: { theme: string } } }
   state.number = m.data.number
+  state.relays = !!m.data.relays
   state.inbox = m.data.inbox
   state.contacts = m.data.contacts || []
   loadRequestLists()

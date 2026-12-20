@@ -56,11 +56,13 @@ export function cmdContactAdd(addressOrNumber, pin, opts = {}) {
     return
   }
 
-  const contact = contactsStore.create({
+  let contact = contactsStore.create({
     theirNumber,
     theirPin,
     label
   })
+  // Whether the link carries the public relays mark (core/uri.js).
+  if (parsed?.relays !== undefined) contact = contactsStore.updateRelays(contact.id, parsed.relays) ?? contact
 
   log(`// saved: ${formatContact(contact)}`)
 }

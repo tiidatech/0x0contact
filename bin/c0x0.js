@@ -103,7 +103,16 @@ async function target([first, second, third], wantRest) {
     ? [address.number, address.pin, second, third]
     : [normalizeNumber(first), normalizePin(second), third, undefined]
   if (!number || !pin || extra !== undefined || (rest !== undefined) !== wantRest) return null
-  return { number, pin, rest }
+  return { number, pin, rest, relays: address?.relays }
+}
+
+// --redact changes what --json prints; the lines for people are not made for logs, so it is
+// refused there rather than half done.
+function onlyWithJson(opts) {
+  if (!opts.redact || opts.json) return false
+  process.stdout.write('// --redact goes with --json\n')
+  process.exitCode = 1
+  return true
 }
 
 function usage(text, stream = process.stdout) {
@@ -125,11 +134,19 @@ const send = cmd('send', 'cmdSend')
 program
   .command('send <address-or-number> <pin-or-message> [message]')
   .description('send a single message and exit')
+  .option('--json', 'end with one JSON result on stdout (what arrives meanwhile: a JSON line each; the // lines go to stderr)')
+  .option('--redact', 'with --json: the address as a short tag, so the output can be kept in logs')
   .addHelpText('after', '\na message that starts with - goes after --:\n  c0x0 send <address> -- "-1 from me"')
-  .action(async (to, second, third) => {
+  .action(async (to, second, third, opts) => {
+    if (onlyWithJson(opts)) return
     const t = await target([to, second, third], true)
-    if (!t) return usage('send <address> <message> or send <number> <pin> <message>')
-    await send(t.number, t.pin, t.rest)
+    if (!t) {
+      usage('send <address> <message> or send <number> <pin> <message>', opts.json ? process.stderr : process.stdout)
+      // --json always ends with its result, also when what was given is not an address.
+      if (opts.json) process.stdout.write(JSON.stringify({ type: 'result', status: 'not_sent', to: null, id: null, woke: false, reason: 'not_an_address', received: 0 }) + '\n')
+      return
+    }
+    await send(t.number, t.pin, t.rest, { relays: t.relays, json: opts.json, redact: opts.redact })
   })
 
 const inbox = cmd('inbox', 'cmdInbox')
@@ -152,14 +169,31 @@ program
   .description('wait for messages on your PINs and from recent contacts (daemon mode)')
   .option('-p, --pin <pin>', 'listen on a specific PIN only')
   .option('--json', 'one JSON object per message on stdout (the // lines go to stderr)')
+  .option('--redact', 'with --json: addresses and your PINs as short tags, so the output can be kept in logs')
   .option('--exec <command>', 'run <command> for each message, with the message as JSON on its stdin')
-  .action((opts) => listen(opts))
+  .action((opts) => onlyWithJson(opts) || listen(opts))
 
 program
   .command('doctor')
   .description('check whether this network lets 0x0 connect (it needs outbound UDP)')
   .option('--json', 'machine-readable output')
   .action(cmd('doctor', 'cmdDoctor'))
+
+program
+  .command('status')
+  .description('whether a receiver runs for this home, paused or not, and counts (no network used)')
+  .option('--json', 'machine-readable output')
+  .action(cmd('status', 'cmdStatus'))
+
+program
+  .command('pause <duration>')
+  .description('stop receiving for a while (1m up to 24h, e.g. 10m, 1h); listen keeps running')
+  .action(cmd('status', 'cmdPause'))
+
+program
+  .command('resume')
+  .description('receive again now, after c0x0 pause')
+  .action(cmd('status', 'cmdResume'))
 
 const pipe = cmd('pipe', 'cmdPipe')
 program
@@ -264,6 +298,7 @@ program
   .option('--send', 'try to send them now, then exit')
   .option('--remove <id>', 'take one back (the id `queue` shows), so it is not sent')
   .option('--clear', 'take all of them back')
+  .option('--json', 'machine-readable output, without message text or addresses (the // lines go to stderr)')
   .action(cmd('queue', 'cmdQueue'))
 
 program
