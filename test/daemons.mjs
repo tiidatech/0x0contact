@@ -287,6 +287,9 @@ try {
     await until(() => /listening/.test(listen.out + listen.err), 'listening')
     const theirs = v.start('pipe', o.number, opin)
     await until(() => /"connected"/.test(theirs.out), 'connected')
+    // Their hello (which says they confirm what they get) comes just after: killed before it, they
+    // would count as an older 0x0 that never confirms, and the message as written (legacy-ack.js).
+    await sleep(1500)
     listen.proc.kill('SIGKILL')
     await listen.exited
     await sleep(300)
