@@ -1,42 +1,51 @@
-import fs from 'fs'
-import path from 'path'
 import { randomUUID } from 'crypto'
-import { dataPath } from './home.js'
+import { dataPath, readList, withFileLock, writePrivateAtomic } from './home.js'
 import { ensureHistoryMigrated } from './history-migration.js'
 
 const FILE = dataPath('contacts.json')
 
+// A damaged contacts.json throws (ZX0_DAMAGED_FILE) instead of reading as no contacts: the next
+// change would otherwise write over every contact that was in it.
 export function loadAll() {
-  if (!fs.existsSync(FILE)) return []
-  try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { return [] }
+  return readList(FILE)
 }
 
 function saveAll(contacts) {
-  fs.writeFileSync(FILE, JSON.stringify(contacts, null, 2), { mode: 0o600 })
+  writePrivateAtomic(FILE, JSON.stringify(contacts, null, 2))
+}
+
+// Read, change and write back under one lock (see withFileLock). fn returns [result, changed].
+function change(fn) {
+  return withFileLock(FILE, () => {
+    const contacts = loadAll()
+    const [result, changed] = fn(contacts)
+    if (changed) saveAll(contacts)
+    return result
+  })
 }
 
 export function create({ theirNumber, theirPin, label = '', peerPublicKey = null }) {
   ensureHistoryMigrated()
-  const contacts = loadAll()
-  const existing = contacts.find(c => c.theirNumber === theirNumber && c.theirPin === theirPin)
-  if (existing) {
-    if (peerPublicKey && !existing.peerPublicKey) {
-      existing.peerPublicKey = peerPublicKey
-      saveAll(contacts)
+  return change(contacts => {
+    const existing = contacts.find(c => c.theirNumber === theirNumber && c.theirPin === theirPin)
+    if (existing) {
+      if (peerPublicKey && !existing.peerPublicKey) {
+        existing.peerPublicKey = peerPublicKey
+        return [existing, true]
+      }
+      return [existing, false]
     }
-    return existing
-  }
-  const contact = {
-    id: randomUUID(),
-    theirNumber,
-    theirPin,
-    label,
-    peerPublicKey,
-    createdAt: Date.now()
-  }
-  contacts.push(contact)
-  saveAll(contacts)
-  return contact
+    const contact = {
+      id: randomUUID(),
+      theirNumber,
+      theirPin,
+      label,
+      peerPublicKey,
+      createdAt: Date.now()
+    }
+    contacts.push(contact)
+    return [contact, true]
+  })
 }
 
 // Ids are matched exactly everywhere; short ids exist only in the CLI command layer.
@@ -49,12 +58,12 @@ export function findByPublicKey(hexStr) {
 }
 
 function update(id, changes) {
-  const contacts = loadAll()
-  const idx = contacts.findIndex(c => c.id === id)
-  if (idx === -1) return null
-  Object.assign(contacts[idx], changes)
-  saveAll(contacts)
-  return contacts[idx]
+  return change(contacts => {
+    const idx = contacts.findIndex(c => c.id === id)
+    if (idx === -1) return [null, false]
+    Object.assign(contacts[idx], changes)
+    return [contacts[idx], true]
+  })
 }
 
 export function updateLabel(id, label) {
@@ -72,6 +81,9 @@ export function updatePin(id, theirPin) {
 
 export function remove(id) {
   ensureHistoryMigrated()
-  const contacts = loadAll().filter(c => c.id !== id)
-  saveAll(contacts)
+  change(contacts => {
+    const idx = contacts.findIndex(c => c.id === id)
+    if (idx !== -1) contacts.splice(idx, 1)
+    return [undefined, idx !== -1]
+  })
 }

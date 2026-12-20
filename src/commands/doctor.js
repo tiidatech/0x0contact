@@ -71,12 +71,25 @@ const PUBLIC_ADVICE = {
 
 const RELAY_ADVICE = {
   ok: ['the relay lets 0x0 connect'],
+  relay_invalid: ['set ZX0_RELAY to the relay address that `c0x0 relay` printed (wss://host#password), or unset it'],
   relay_unreachable: ['the relay in ZX0_RELAY does not answer, or refuses its password', 'check that `c0x0 relay` runs there, that its HTTPS address is up, and that the password was not replaced']
 }
 
 async function checkRelay({ json }) {
+  let probe
+  try {
+    probe = createProbe()
+  } catch (error) {
+    // ZX0_RELAY is set to something that is not a relay address: the very thing to report here.
+    const advice = [error.message, ...RELAY_ADVICE.relay_invalid]
+    if (json) console.log(JSON.stringify({ can_connect: false, result: 'relay_invalid', relay: 'invalid', advice }, null, 2))
+    else {
+      console.log(chalk.gray('relay  ') + 'invalid address in ZX0_RELAY')
+      for (const line of advice) console.log(chalk.gray(`// ${line}`))
+    }
+    process.exit(1)
+  }
   if (!json) console.log(chalk.gray('// checking the relay...'))
-  const probe = createProbe()
   const urls = publicRelays()
   const [relay, reached] = await Promise.all([probe.network.settled, urls ? checkPublic(urls) : null])
   const replyMs = probe.network.replyMs()

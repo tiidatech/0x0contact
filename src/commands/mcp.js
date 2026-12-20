@@ -1,10 +1,13 @@
 import { format } from 'util'
+import net from 'net'
 import { createRequire } from 'node:module'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import * as identityStore from '../storage/identity.js'
 import { createMcpAgent } from '../mcp/server.js'
 import { DEFAULT_PORT, startMcpHttp } from '../mcp/http.js'
 import { urlToken } from '../storage/url-token.js'
+import * as receiverLock from '../storage/receiver-lock.js'
+import { checkConnectFiles } from '../storage/connect-files.js'
 
 const mcpToken = urlToken('mcp')
 
@@ -26,7 +29,7 @@ export function stopper(stopFirst, shutdown) {
 
 export async function cmdMcp({ safe = false, http, url, newToken = false } = {}) {
   if (http !== undefined) return serveHttp({ safe, port: http === true ? undefined : http, url, newToken })
-  if (url || newToken) throw new Error('--url and --new-token need --http')
+  if (url || newToken) exitWith('// --url and --new-token go with --http')
 
   // stdout carries the MCP protocol; anything else written there would corrupt it.
   const toStderr = (...args) => process.stderr.write(format(...args) + '\n')
@@ -34,6 +37,9 @@ export async function cmdMcp({ safe = false, http, url, newToken = false } = {})
 
   // An agent should be reachable without a separate setup step.
   identityStore.loadOrCreate()
+  checkConnectFiles()
+  // Safe Mode leaves public PINs alone, so `approve` may still answer there (receiver-lock.js).
+  receiverLock.acquireOrExit({ command: 'mcp', isPublic: !safe })
 
   const { newServer, start, shutdown } = createMcpAgent({ version, safe })
   const stop = stopper(() => {}, shutdown)
@@ -50,13 +56,25 @@ export async function cmdMcp({ safe = false, http, url, newToken = false } = {})
 async function serveHttp({ safe, port = DEFAULT_PORT, url, newToken }) {
   const base = url && publicBase(url)
   identityStore.loadOrCreate()
+  checkConnectFiles()
+  // A running server reads the password on each request: --new-token replaces it for that one too.
   const token = newToken ? mcpToken.replace() : mcpToken.loadOrCreate()
+  // The lock before the port: a second server of this home says that one runs, on any port.
+  const busy = receiverLock.acquire({ command: 'mcp', isPublic: !safe })
+  if (busy) {
+    console.error(receiverLock.busyLine(busy))
+    if (newToken) {
+      // Most likely on the port given here, when something answers there.
+      const where = busy.command === 'mcp' && await portTaken(port) ? `http://127.0.0.1:${port}` : 'http://127.0.0.1:<its port>'
+      console.error(`// the password was replaced: if that is 0x0 with --http, its old URL has stopped working and this is the new one:\n${base ?? where}/mcp/${token}`)
+    }
+    process.exit(1)
+  }
   const agent = createMcpAgent({ version, safe, remote: true })
   const { newServer, undelivered } = agent
   const server = await startMcpHttp({ newServer, undelivered, currentToken: mcpToken.load, port }).catch(error => {
     if (error.code !== 'EADDRINUSE') throw error
     console.error(`// port ${port} is in use. stop what runs there, or choose another: --http <port>`)
-    if (newToken) console.error(`// if it is 0x0 with this data directory, the old URL has stopped working and this is the new one:\n${base ?? `http://127.0.0.1:${port}`}/mcp/${token}`)
     process.exit(1)
   })
   stopper(server.close, agent.shutdown)
@@ -71,9 +89,24 @@ async function serveHttp({ safe, port = DEFAULT_PORT, url, newToken }) {
   await agent.start()
 }
 
+// Whether something already listens on `port` of this machine (0: never).
+function portTaken(port) {
+  return new Promise(resolve => {
+    const probe = net.createServer()
+    probe.once('error', error => resolve(error.code === 'EADDRINUSE'))
+    try { probe.listen(Number(port), '127.0.0.1', () => probe.close(() => resolve(false))) } catch { resolve(false) }
+  })
+}
+
+function exitWith(line) {
+  console.error(line)
+  process.exit(1)
+}
+
+// The address given with --url, without a trailing slash; a wrong one ends the command (mcp, relay).
 export function publicBase(url) {
   let parsed
-  try { parsed = new URL(url) } catch { throw new Error(`not a URL: ${url}`) }
-  if (parsed.protocol !== 'https:') throw new Error('--url must start with https://, or the password in it could be read on the way')
+  try { parsed = new URL(url) } catch { exitWith(`// --url: not an address: ${url}`) }
+  if (parsed.protocol !== 'https:') exitWith('// --url must start with https://, or the password in it could be read on the way')
   return parsed.origin + parsed.pathname.replace(/\/+$/, '')
 }

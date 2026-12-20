@@ -116,6 +116,17 @@ await test('a wait that loses its connection does not swallow the next message',
   assert.deepStrictEqual((await ai.call('check_inbox')).messages.map(m => m.content), ['after the drop'])
 })
 
+await test('a wait the AI cancels ends, and the next message stays in the inbox', async () => {
+  const abort = new AbortController()
+  const waiting = ai.call('wait_for_message', { timeout_seconds: 40 }, { signal: abort.signal })
+  await new Promise(resolve => setTimeout(resolve, 500))
+  abort.abort()
+  await assert.rejects(waiting)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.strictEqual((await peer.call('send_message', { to: pin.address, content: 'after the cancel', wait_seconds: 40 })).status, 'delivered')
+  assert.deepStrictEqual((await ai.call('check_inbox')).messages.map(m => m.content), ['after the cancel'])
+})
+
 await test('messages in an answer that could not be sent are kept', async () => {
   for (let i = 0; i < 5; i++) {
     assert.strictEqual((await peer.call('send_message', { to: pin.address, content: `kept ${i}`, wait_seconds: 40 })).status, 'delivered')
@@ -153,6 +164,40 @@ await test('a send that is given up before anything was sent is not queued', asy
   await assert.rejects(sending)
   await new Promise(resolve => setTimeout(resolve, 300))
   assert.deepStrictEqual((await ai.call('read_messages', { to: away })).messages, [])
+})
+
+await test('in Agent Safe Mode, a contact\'s reply sent while the agent restarted still arrives', async () => {
+  const first = await serve('safe', '--safe')
+  const safeAi = await connect(first.url)
+  const theirs = await peer.call('create_pin', { label: 'for safe' })
+  assert.strictEqual((await safeAi.call('send_message', { to: theirs.address, content: 'from safe', wait_seconds: 20 })).status, 'delivered')
+  const [got] = (await peer.call('wait_for_message', { timeout_seconds: 40, pin: theirs.pin })).messages
+  assert.strictEqual(await first.stop(), 0)
+  const again = await serve('safe', '--safe')
+  assert.strictEqual((await peer.call('send_message', { ...got.reply_with, content: 'while you were away', wait_seconds: 40 })).status, 'delivered')
+  const later = await connect(again.url)
+  assert.deepStrictEqual((await later.call('wait_for_message', { timeout_seconds: 40 })).messages.map(m => m.content), ['while you were away'])
+  await again.stop()
+})
+
+// QA round 3: a reply on a public PIN returned "queued" at once, whatever wait_seconds said.
+await test('a reply to a public PIN requester who is away waits for them, as other sends do', async () => {
+  const open = await peer.call('create_pin', { label: 'public inbox', public: true })
+  const first = await serve('requester')
+  const requester = await connect(first.url)
+  assert.strictEqual((await requester.call('send_message', { to: open.address, content: 'may I?', wait_seconds: 20 })).status, 'delivered')
+  const [got] = (await peer.call('wait_for_message', { timeout_seconds: 40, pin: open.pin })).messages
+  assert.strictEqual(await first.stop(), 0)
+  const started = Date.now()
+  const replying = peer.call('send_message', { ...got.reply_with, content: 'yes, come in', wait_seconds: 50 })
+  await new Promise(resolve => setTimeout(resolve, 2000))
+  const again = await serve('requester')
+  const result = await replying
+  assert.strictEqual(result.status, 'delivered', JSON.stringify(result))
+  assert.ok(Date.now() - started > 2000, 'it waited')
+  const later = await connect(again.url)
+  assert.deepStrictEqual((await later.call('wait_for_message', { timeout_seconds: 40 })).messages.map(m => m.content), ['yes, come in'])
+  await again.stop()
 })
 
 await test('the password also works as a Bearer header', async () => {
@@ -211,7 +256,9 @@ await test('the URL survives a restart, and --new-token ends the old one', async
   const port = new URL(renewed.local).port
   const second = await serve('agent', '--new-token', '--http', port)
   assert.strictEqual(second.code, 1)
-  assert.match(second.err, /in use/)
+  // The lock is told first, whatever the port (QA round 3: it used to say the port was in use).
+  assert.match(second.err, /another c0x0 mcp already receives for this home/)
+  assert.doesNotMatch(second.err, /in use/)
   assert.strictEqual((await post(renewed.url)).status, 404)
   assert.notStrictEqual((await post(/^http\S+$/m.exec(second.err)[0])).status, 404)
   await renewed.stop()

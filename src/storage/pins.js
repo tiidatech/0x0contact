@@ -1,28 +1,32 @@
-import fs from 'fs'
-import path from 'path'
 import { randomUUID } from 'crypto'
 import { hashPin } from '../core/pin.js'
-import { dataPath } from './home.js'
+import { dataPath, readList, withFileLock, writePrivateAtomic } from './home.js'
 import { ensureHistoryMigrated } from './history-migration.js'
 
 const FILE = dataPath('pins.json')
 
+// A damaged pins.json throws (ZX0_DAMAGED_FILE) instead of reading as no PINs: the next change
+// would otherwise write over every PIN that was in it.
 export function loadAll() {
-  if (!fs.existsSync(FILE)) return []
-  try {
-    return JSON.parse(fs.readFileSync(FILE, 'utf8'))
-  } catch {
-    return []
-  }
+  return readList(FILE)
 }
 
 export function saveAll(pins) {
-  fs.writeFileSync(FILE, JSON.stringify(pins, null, 2), { mode: 0o600 })
+  writePrivateAtomic(FILE, JSON.stringify(pins, null, 2))
+}
+
+// Read, change and write back under one lock (see withFileLock).
+function change(fn) {
+  return withFileLock(FILE, () => {
+    const pins = loadAll()
+    const result = fn(pins)
+    saveAll(pins)
+    return result
+  })
 }
 
 export function create({ value, label = '', expiry = 'none', expiresAt = null, type = 'direct' }) {
   ensureHistoryMigrated() // needs the PINs as they were when the old history was written
-  const pins = loadAll()
   const pin = {
     id: randomUUID(),
     value,
@@ -34,8 +38,7 @@ export function create({ value, label = '', expiry = 'none', expiresAt = null, t
     createdAt: Date.now(),
     isActive: true
   }
-  pins.push(pin)
-  saveAll(pins)
+  change(pins => pins.push(pin))
   return pin
 }
 
@@ -48,12 +51,12 @@ export function findById(id) {
 }
 
 export function update(id, changes) {
-  const pins = loadAll()
-  const idx = pins.findIndex(p => p.id === id)
-  if (idx === -1) return null
-  pins[idx] = { ...pins[idx], ...changes }
-  saveAll(pins)
-  return pins[idx]
+  return change(pins => {
+    const idx = pins.findIndex(p => p.id === id)
+    if (idx === -1) return null
+    pins[idx] = { ...pins[idx], ...changes }
+    return pins[idx]
+  })
 }
 
 export function rotate(id, newValue) {
@@ -63,6 +66,16 @@ export function rotate(id, newValue) {
 
 export function revoke(id) {
   return update(id, { isActive: false })
+}
+
+// Every active PIN off in one write (renew), so that a failure leaves them all as they were.
+export function revokeAll() {
+  const now = Date.now()
+  return change(pins => {
+    const revoked = pins.filter(p => isActive(p, now))
+    for (const p of revoked) p.isActive = false
+    return revoked
+  })
 }
 
 export function isActive(pin, now = Date.now()) {

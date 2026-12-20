@@ -1,9 +1,10 @@
 import { EventEmitter } from 'events'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { CancelledNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { createApiHandler } from '../web/api.js'
 import { parseAddress, formatAddress, buildLegacyUri, buildWebChatUrl, PIN_RE } from '../core/uri.js'
-import { DURATION_RE } from '../core/expiry.js'
+import { durationMs, EXPIRY_HINT, MAX_EXPIRY } from '../core/expiry.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
 import * as messagesStore from '../storage/messages.js'
@@ -16,6 +17,7 @@ import { STRONG_PIN } from '../core/pin-proof.js'
 import { relayUrl, publicRelays } from '../core/relay-setting.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
 import { myName } from '../storage/profile.js'
+import { LABEL_MAX, cleanLabel } from '../core/label.js'
 
 const INSTRUCTIONS = `0x0 gives you a private contact address: your number plus a PIN, shared as a link: https://0x0.contact/a#<number>/<pin> (the older form 0x0://<number>/<pin> is also accepted wherever an address is expected).
 - To be reachable: create_pin, then give the returned address to the human or agent who should contact you. A human without 0x0 can use the returned web_chat link instead: it opens a browser chat with you (end-to-end encrypted). Revoke the PIN when the task is done.
@@ -29,7 +31,7 @@ Devices: a direct PIN, and an address you message, belong to the first device th
 // Over HTTP the server runs on the owner's machine, and a wait has to end before clients and proxies give up.
 export const REMOTE_MAX_WAIT_SECONDS = 50
 const REMOTE_MAX_SEND_WAIT_SECONDS = 20 // spent up to twice: finding the peer, then its receipt
-const REMOTE_NOTE = `\nThis 0x0 runs on your owner's machine and you reach it over HTTPS, so it keeps receiving while you are away: call check_inbox when you start and whenever you want to see what arrived. wait_for_message waits at most ${REMOTE_MAX_WAIT_SECONDS} seconds here; call it again to keep waiting. If an answer with messages may not have reached you (a timeout or a lost connection), call check_inbox with repeat_last. If that happened to a send_message, it may still have been sent: do not send it again without checking read_messages (in Agent Safe Mode there is no history; ask the other side). The URL you connect with is a secret: never put it in a message or show it to anyone but your owner.`
+const REMOTE_NOTE = `\nThis 0x0 runs on your owner's machine and you reach it over HTTPS, so it keeps receiving while you are away: call check_inbox when you start and whenever you want to see what arrived. wait_for_message waits at most ${REMOTE_MAX_WAIT_SECONDS} seconds here; call it again to keep waiting. If an answer with messages may not have reached you (a timeout, a lost connection, or a call you cancelled after it may have answered), call check_inbox with repeat_last. If that happened to a send_message, it may still have been sent: do not send it again without checking read_messages (in Agent Safe Mode there is no history; ask the other side). The URL you connect with is a secret: never put it in a message or show it to anyone but your owner.`
 
 // Through a relay (swarm.js) a first device that did not prove it knows a long PIN waits too.
 const FIRST_CONTACT = 'Nobody is known on this address yet. This device did not prove that it knows the PIN (an older 0x0 cannot, and a PIN shorter than 16 digits does not count), so it could be whoever runs the relay. Tell your owner now: the other person is waiting. The safe way, on one of your PINs: the person updates 0x0 and connects again, then nothing has to be allowed. Otherwise allow it only after they confirm through another channel than 0x0 that they are trying to connect right now; that is strong evidence, not proof.'
@@ -67,13 +69,20 @@ function fail(message) {
   return { isError: true, content: [{ type: 'text', text: message }] }
 }
 
+// null for a time Date cannot show. A PIN saved with such an expiresAt (before lifetimes had a
+// limit, see expiry.js) never expires in fact, so it is shown as one without an expiry.
 function iso(ms) {
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null
+  const date = new Date(Number.isFinite(ms) ? ms : NaN)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
 function oneTarget({ to, pin }) {
   return !!to === !!pin ? 'Pass exactly one of `to` or `pin`.' : null
 }
+
+const OWN_ADDRESS = 'That is your own number. To answer someone who wrote to one of your PINs, use `pin` (see reply_with in their message).'
+const PUBLIC_THREADS = 'This is a public PIN: everyone who writes to it has a thread of their own. Pass `peer` (reply_with.peer of their message) to read one.'
+const NO_HISTORY = 'Agent Safe Mode keeps no message history: only your messages still waiting to be sent are listed.'
 
 function badAddress(to) {
   return `Not a valid 0x0 address: ${to}. Expected https://0x0.contact/a#0x0-NNN-NNNN-NNNN/<pin> or 0x0://0x0-NNN-NNNN-NNNN/<pin>.`
@@ -325,6 +334,11 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     }
   })
 
+  // A contact already made for this address, without making one.
+  function knownContact({ number, pin }) {
+    return contactsStore.loadAll().find(c => c.theirNumber === number && c.theirPin === pin) ?? null
+  }
+
   async function openContact(number, pin) {
     const address = formatAddress(number, pin)
     if (!contactIds.has(address)) {
@@ -344,10 +358,18 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     return engine.deliveryStatus(sent.localId)
   }
 
-  // Join every active PIN and reconnect contacts that still have queued messages.
+  // Join every active PIN, wait for the contacts of the last 30 days, and reconnect contacts that
+  // still have queued messages. Safe Mode waits for those contacts too: it keeps strangers from
+  // using up the agent, and these are addresses the agent wrote to itself; without it, a reply sent
+  // while the agent was restarting would wait until the agent wrote again. With no history kept,
+  // "the last 30 days" counts from the first message to them.
   async function start() {
-    if (safe) await Promise.all(pinsStore.getActive().filter(usable).map(pin => engine.listen(pin).catch(() => {})))
-    else await engine.listenAll()
+    if (safe) {
+      await Promise.all([
+        ...pinsStore.getActive().filter(usable).map(pin => engine.listen(pin).catch(() => {})),
+        engine.listenContacts()
+      ])
+    } else await engine.listenAll()
     for (const item of queueStore.loadAll()) {
       if (item.type === 'contact') await openContact(item.theirNumber, item.pin)
     }
@@ -357,10 +379,39 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
   const registerTool = (...tool) => tools.push(tool)
   const instructions = INSTRUCTIONS + (relayUrl() ? RELAY_NOTE : '') + (publicRelays() ? PUBLIC_NOTE : '') + (remote ? REMOTE_NOTE : '') + (safe ? SAFE_NOTE : '')
 
+  // Over HTTP each request gets a server of its own, and a client cancels a call with a request of
+  // its own: the server that gets it runs nothing, so the call would go on and take the next message
+  // into an answer nobody reads. The calls that run for this agent are kept here by request id.
+  // Request ids are the client's; two clients using the same id at once would both be cancelled.
+  const running = new Map() // request id → Set<AbortController>
+
+  async function cancellable(extra, call) {
+    const controller = new AbortController()
+    if (extra.signal.aborted) controller.abort()
+    else extra.signal.addEventListener('abort', () => controller.abort(), { once: true })
+    const calls = running.get(extra.requestId) ?? new Set()
+    running.set(extra.requestId, calls.add(controller))
+    try {
+      return await call({ ...extra, signal: controller.signal })
+    } finally {
+      calls.delete(controller)
+      if (!calls.size && running.get(extra.requestId) === calls) running.delete(extra.requestId)
+    }
+  }
+
+  // `delivery`: the HTTP answer this server's one request goes into (absent over stdio).
   function newServer(delivery) {
     const server = new McpServer({ name: '0x0', version }, { instructions })
     for (const [name, config, run] of tools) {
-      server.registerTool(name, config, config.inputSchema ? (args, extra) => run(args, extra, delivery) : run)
+      const handler = !config.inputSchema ? run
+        : delivery ? (args, extra) => cancellable(extra, tracked => run(args, tracked, delivery))
+        : (args, extra) => run(args, extra)
+      server.registerTool(name, config, handler)
+    }
+    if (delivery) {
+      server.server.setNotificationHandler(CancelledNotificationSchema, ({ params }) => {
+        for (const controller of running.get(params.requestId) ?? []) controller.abort()
+      })
     }
     return server
   }
@@ -383,27 +434,38 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     title: 'Create a PIN',
     description: 'Create a PIN and start listening on it; returns once it is reachable. Share the returned address (a link, https://0x0.contact/a#<number>/<pin>) with whoever should reach you; legacy_address is the same address in the older 0x0://<number>/<pin> form, for 0x0 clients released before the link form. Or share the web_chat link with a human who has no 0x0 client. A public PIN lets anyone start a conversation; each requester is tracked separately.',
     inputSchema: {
-      label: z.string().max(100).optional().describe('Note for yourself, e.g. who this PIN is for'),
-      expires: z.string().regex(DURATION_RE).optional().describe('Auto-expire after a duration such as 1h, 24h, 7d or 2w'),
+      label: z.string().refine(value => cleanLabel(value) !== null, { message: `Up to ${LABEL_MAX} characters, on one line, without control characters.` }).optional().describe('Note for yourself, e.g. who this PIN is for'),
+      expires: z.string().refine(value => durationMs(value) !== null, { message: `Use ${EXPIRY_HINT}.` }).optional().describe(`Auto-expire after a duration such as 1h, 24h, 7d or 2w (at most ${MAX_EXPIRY})`),
       once: z.boolean().optional().describe('Expire after the first message is received'),
       public: z.boolean().optional().describe('Public PIN that anyone may use to contact you')
     }
   }, async ({ label, expires, once, public: isPublic }) => {
+    label = cleanLabel(label) ?? '' // as stored: the clean-up below looks for it
     if (once && expires) return fail('Use either expires or once, not both.')
     if (safe && isPublic) return fail(PUBLIC_OFF)
     if (safe && !once && !expires) expires = SAFE.defaultExpiry
-    const pin = await engine.dispatch({
-      cmd: 'pin.create',
-      label: label || '',
-      expiry: once ? 'once' : expires,
-      type: isPublic ? 'lobby' : 'direct'
-    })
-    await engine.listen(pin)
-    const reachable = await engine.announced(pin.id, ANNOUNCE_TIMEOUT_MS)
-    const created = activePins().find(p => p.pin === pin.value)
-    const problem = tellNetwork()
-    if (problem.network_problem) return json({ ...created, ...problem })
-    return json(reachable ? created : { ...created, note: 'Still being announced on the network; peers may need a few more seconds to find it.' })
+    const startedAt = Date.now()
+    let pin
+    try {
+      pin = await engine.dispatch({
+        cmd: 'pin.create',
+        label: label || '',
+        expiry: once ? 'once' : expires,
+        type: isPublic ? 'lobby' : 'direct'
+      })
+      await engine.listen(pin)
+      const reachable = await engine.announced(pin.id, ANNOUNCE_TIMEOUT_MS)
+      const created = activePins().find(p => p.pin === pin.value)
+      if (!created) throw new Error('The PIN could not be created.')
+      const problem = tellNetwork()
+      if (problem.network_problem) return json({ ...created, ...problem })
+      return json(reachable ? created : { ...created, note: 'Still being announced on the network; peers may need a few more seconds to find it.' })
+    } catch (error) {
+      // An agent told the PIN was not made must not have one left open that it does not know of.
+      const made = pin ? [pin] : pinsStore.getActive().filter(p => p.createdAt >= startedAt && p.label === (label || ''))
+      for (const p of made) await engine.dispatch({ cmd: 'pin.revoke', pinId: p.id }).catch(() => pinsStore.revoke(p.id))
+      throw error
+    }
   })
 
   registerTool('revoke_pin', {
@@ -438,6 +500,8 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     if (to) {
       const address = parseAddress(to)
       if (!address) return fail(badAddress(to))
+      // It would wait in the queue for a peer that can never be found: 0x0 does not dial itself.
+      if (address.number === identityStore.load()?.number) return fail(OWN_ADDRESS)
       const contactId = await openContact(address.number, address.pin)
       if (!contactId) return fail('Could not open a channel to that address.')
       await waitUntil(() => engine.isConnected({ contactId }), waitMs, signal)
@@ -460,14 +524,14 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     if (own.type === 'lobby') {
       if (peer?.length !== 64) return fail('This is a public PIN. Pass `peer` (the full key) from the message you are replying to.')
       const sent = await engine.dispatch({ cmd: 'message.send', pinId: own.id, pubKeyHex: peer, content })
-      if (!sent) return fail('That requester is not connected right now.')
-      if (!sent.migratedTo) return json({ status: sent.status })
-      await engine.listen(sent.migratedTo)
-      return json({
-        status: sent.status,
-        dedicated_pin: sent.migratedTo.value,
-        note: 'A private PIN was created for this requester; their next messages arrive on it.'
-      })
+      if (!sent) return fail('Not sent: this requester was denied.')
+      // They stay on this public PIN (ADR 0013): the reply waits in the outbox until they connect,
+      // and goes out then. As for the other sends, that and their receipt are waited for.
+      if (sent.status === 'queued' && sent.localId && waitMs > 0) {
+        await waitUntil(() => engine.deliveryOutcome(sent.localId) !== undefined, waitMs, signal)
+        return json({ status: engine.deliveryStatus(sent.localId), pin, peer })
+      }
+      return json({ status: await settle(sent, waitMs, signal), pin, peer })
     }
 
     await engine.listen(own)
@@ -498,8 +562,11 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     if (to) {
       const address = parseAddress(to)
       if (!address) return fail(badAddress(to))
-      const contactId = await openContact(address.number, address.pin)
-      target = contactId && { contactId }
+      if (address.number === identityStore.load()?.number) return fail(OWN_ADDRESS)
+      // Only an address already written to can have a device waiting; deciding about another must
+      // not start a contact (that would also be waited for, for 30 days).
+      const contact = knownContact(address)
+      target = contact && { contactId: contact.id }
     } else {
       const own = pinsStore.findByValue(pin)
       if (!own) return fail(`No active PIN ${pin}.`)
@@ -559,14 +626,19 @@ export function createMcpAgent({ version, safe = false, remote = false }) {
     if (to) {
       const address = parseAddress(to)
       if (!address) return fail(badAddress(to))
-      const contact = contactsStore.loadAll().find(c => c.theirNumber === address.number && c.theirPin === address.pin)
+      const contact = knownContact(address)
       const waiting = queueStore.loadAll().filter(i => i.type === 'contact' && i.theirNumber === address.number && i.pin === address.pin)
-      return json({ to: formatAddress(address.number, address.pin), messages: formatHistory(withWaiting(contact ? messagesStore.listContact(contact.id, limit) : [], waiting), limit) })
+      return json({ to: formatAddress(address.number, address.pin), messages: formatHistory(withWaiting(contact ? messagesStore.listContact(contact.id, limit) : [], waiting), limit), ...(safe ? { note: NO_HISTORY } : {}) })
     }
     const shortKey = peer ? peer.slice(0, 16) : null
-    const own = !shortKey && pinsStore.findByValue(pin)
-    const waiting = own ? queueStore.loadAll().filter(i => i.type === 'pin' && i.pinId === own.id && i.pinValueHash === own.valueHash) : []
-    return json({ pin, ...(shortKey ? { peer: shortKey } : {}), messages: formatHistory(withWaiting(messagesStore.list(pin, limit, shortKey), waiting), limit) })
+    const active = pinsStore.findByValue(pin)
+    // A reply to a requester on a public PIN waits in that requester's thread; the PIN's own list
+    // has only what waits for the device of a direct PIN.
+    const waiting = active ? queueStore.loadAll().filter(i => i.type === 'pin' && i.pinId === active.id && i.pinValueHash === active.valueHash &&
+      (shortKey ? typeof i.peer === 'string' && i.peer.startsWith(shortKey) : !i.peer)) : []
+    // An empty list says why, when it is not that nothing was said.
+    const note = safe ? NO_HISTORY : active?.type === 'lobby' && !shortKey ? PUBLIC_THREADS : null
+    return json({ pin, ...(shortKey ? { peer: shortKey } : {}), messages: formatHistory(withWaiting(messagesStore.list(pin, limit, shortKey), waiting), limit), ...(note ? { note } : {}) })
   })
 
   return { newServer, undelivered, start, shutdown: engine.shutdown }

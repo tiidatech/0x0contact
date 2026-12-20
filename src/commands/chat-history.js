@@ -7,19 +7,24 @@ import * as pinsStore from '../storage/pins.js'
 // saved contact with that address, else nowhere.
 export function openChatHistory(identity, theirNumber, pin) {
   const localPin = theirNumber === identity.number ? pinsStore.findByValue(pin) : null
-  const contact = localPin
-    ? null
-    : contactsStore.loadAll().find(c => c.theirNumber === theirNumber && c.theirPin === pin)
+  // Looked up again until there is one: on a first chat or pipe to an address, the contact is
+  // made only once their device connects, and what is said from then on is kept with it.
+  let contact = null
+  const found = () => {
+    if (!localPin && !contact) contact = contactsStore.loadAll().find(c => c.theirNumber === theirNumber && c.theirPin === pin) ?? null
+    return contact
+  }
+  found()
   return {
     localPin,
-    kept: !!(localPin || contact),
+    get kept() { return !!(localPin || found()) },
     append(message) {
       if (localPin) messagesStore.append(localPin.value, message)
-      else if (contact) messagesStore.appendContact(contact.id, message)
+      else if (found()) messagesStore.appendContact(found().id, message)
     },
     list() {
       if (localPin) return messagesStore.list(localPin.value)
-      return contact ? messagesStore.listContact(contact.id) : []
+      return found() ? messagesStore.listContact(contact.id) : []
     }
   }
 }

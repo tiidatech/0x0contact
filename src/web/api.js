@@ -1,15 +1,17 @@
 import path from 'path'
 import { randomUUID } from 'crypto'
-import { createSwarm, openChannel } from '../core/swarm.js'
+import { createSwarm, keepAnnounced, openChannel } from '../core/swarm.js'
 import { combineStates } from '../core/network-check.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
-import { createMessage, createFileMessage, createPinMigrate, parseMessage } from '../core/message.js'
-import { createAckSender, createHello, isFrameId, receiveFrame, safeWrite } from '../core/legacy-ack.js'
+import { createMessage, createFileMessage, parseMessage } from '../core/message.js'
+import { KEY_RE, queueReply, replySender } from '../core/lobby-replies.js'
+import { createAckSender, isFrameId, receiveFrame } from '../core/legacy-ack.js'
 import { generatePin, PIN_LENGTH } from '../core/pin.js'
-import { scheduleAt, parseExpiry } from '../core/expiry.js'
-import { NUMBER_RE, PIN_RE } from '../core/uri.js'
+import { scheduleAt, parseExpiry, durationMs } from '../core/expiry.js'
+import { NUMBER_RE, PIN_RE, normalizeNumber, normalizePin } from '../core/uri.js'
 import { admitPeer } from '../core/peer-gate.js'
+import { LABEL_MAX, cleanLabel } from '../core/label.js'
 import * as trustStore from '../storage/trust.js'
 
 const { CONSENT } = trustStore
@@ -28,8 +30,10 @@ import * as peerNames from '../storage/peer-names.js'
 import { myName } from '../storage/profile.js'
 
 
+// A label as the CLI takes it (one line, no control characters), cut to LABEL_MAX as before; one
+// that breaks the rules is null (nothing changes), or no label on something new.
 function validateLabel(v) {
-  return typeof v === 'string' ? v.slice(0, 100) : ''
+  return typeof v === 'string' ? cleanLabel([...v].slice(0, LABEL_MAX).join('')) : ''
 }
 function validateNumber(v) {
   return typeof v === 'string' && NUMBER_RE.test(v) ? v : null
@@ -39,6 +43,12 @@ function validatePin(v) {
 }
 function validateContent(v) {
   return typeof v === 'string' && v.length <= 65536 ? v : null
+}
+// A PIN lifetime: none (also when left out), once, or a duration such as 24h up to 52w (as the
+// CLI and the MCP tool take it); null otherwise.
+function validateExpiry(v) {
+  if (v === undefined || v === null || v === '') return 'none'
+  return typeof v === 'string' && (v === 'none' || v === 'once' || durationMs(v) !== null) ? v : null
 }
 function validateFilename(v) {
   if (typeof v !== 'string') return 'file'
@@ -55,9 +65,10 @@ function unrefTimer(fn, ms) {
 // After a contact's connection dropped or another device answered, look again: these waits, then
 // the last one repeated, until the known device is connected.
 const LOOKUP_MS = [2000, 5000, 15_000, 30_000, 60_000, 120_000, 300_000]
-// A contact this process keeps waiting for (listenAll) is looked for at least this often, so a
-// message they leave while we are not connected arrives within about this long.
-const WAITING_LOOKUP_MAX_MS = 60_000
+// A contact this process keeps waiting for (listenAll) is looked for at least this often: we only
+// look on their address, never announce there, so a phone that opens the app (and announces) is
+// found within about this long, and what it holds for us arrives then.
+const WAITING_LOOKUP_MAX_MS = 30_000
 // listenAll keeps waiting for contacts talked to (or added) within this long.
 const RECENT_CONTACT_MS = 30 * 24 * 60 * 60_000
 
@@ -284,7 +295,8 @@ export function createApiHandler(ws) {
   // 起動時: ディスクキューを in-memory messageQueue に復元（TTL切れは自動除外）
   queueStore.purgeExpired()
   const activePins = new Map(pinsStore.getActive().map(pin => [pin.id, pin]))
-  for (const item of queueStore.loadAll().filter(i => i.type === 'pin' && i.pinId)) {
+  // Replies to a public PIN's requesters (with `peer`) stay on disk: lobby-replies.js sends them.
+  for (const item of queueStore.loadAll().filter(i => i.type === 'pin' && i.pinId && !i.peer)) {
     const pin = activePins.get(item.pinId)
     if (!pin || item.pinValueHash !== pin.valueHash) {
       // Keep legacy or stale records on disk until their TTL expires. They
@@ -298,20 +310,34 @@ export function createApiHandler(ws) {
   }
 
   // 接続確立時に初期データを送信
-  const identity = identityStore.load()
-  if (identity && ws.readyState === ws.OPEN) {
-    sendEvent('init', { data: {
-      number: identity.number,
-      inbox: buildInbox(),
-      contacts: buildContacts(),
-      prefs: { theme: 'dark' }
-    }})
+  if (ws.readyState === ws.OPEN) {
+    const initial = initData()
+    if (initial) sendEvent('init', { data: initial })
   }
 
+  // What a newly opened UI shows first, or null before `c0x0 init`.
+  function initData() {
+    const identity = identityStore.load()
+    if (!identity) return null
+    return { number: identity.number, inbox: buildInbox(), contacts: buildContacts(), prefs: { theme: 'dark' } }
+  }
+
+  // What another process of this home queued (send, approve) goes out on a connection held here:
+  // their device keeps one connection per key, so the other process may not get one of its own.
+  const stopQueueWatch = queueStore.watch(() => {
+    for (const entry of contactConnections.values()) {
+      if (entry.conn && trusted(entry)) entry.sender.flush(entry.conn)
+    }
+    for (const entry of lobbyConnections.values()) {
+      for (const [key, conn] of entry.conns) entry.senders.get(key)?.flush(conn)
+    }
+  })
+
+  // A command that fails (a bad value, a disk error) must not take the process down with it.
   ws.on('message', async (raw) => {
     let msg
     try { msg = JSON.parse(raw.toString()) } catch { return }
-    await dispatch(msg)
+    try { await dispatch(msg) } catch {}
   })
 
   async function shutdown() {
@@ -320,11 +346,15 @@ export function createApiHandler(ws) {
     for (const timer of expiryTimers.values()) timer.cancel()
     expiryTimers.clear()
     pushNotifier.close()
+    stopQueueWatch()
   }
 
   ws.on('close', shutdown)
 
-  async function dispatch(msg) {
+  // `reply` gets the answers meant only for whoever asked (a list, a chat opened), where several
+  // UIs share this engine (the web server).
+  async function dispatch(msg, { reply = sendEvent } = {}) {
+    if (!msg || typeof msg !== 'object') return
     const { cmd, pinId, content, label, expiry, key, value, type: pinType } = msg
 
     switch (cmd) {
@@ -339,11 +369,33 @@ export function createApiHandler(ws) {
           return
         }
         if (pin.type === 'lobby') {
-          sendEvent('lobby.threads', { pinId, data: messagesStore.listLobbyThreads(pin.value) })
+          reply('lobby.threads', { pinId, data: lobbyThreads(pin) })
         } else {
-          sendEvent('messages.list', { pinId, data: withQueued(messagesStore.list(pin.value), queuedForPin(pin)) })
+          reply('messages.list', { pinId, data: withQueued(messagesStore.list(pin.value), queuedForPin(pin)) })
         }
         await listen(pin)
+        break
+      }
+
+      // A public PIN's requesters, without listening again (the sidebar of a page opened later).
+      case 'lobby.list': {
+        const pin = pinsStore.findById(pinId)
+        if (!pin || pin.type !== 'lobby' || !pinsStore.isActive(pin)) return
+        reply('lobby.threads', { pinId, data: lobbyThreads(pin) })
+        break
+      }
+
+      // One requester's thread on a public PIN: what was said, and my replies still waiting.
+      case 'lobby.thread': {
+        const pin = pinsStore.findById(pinId)
+        if (!pin || pin.type !== 'lobby' || !pinsStore.isActive(pin)) return
+        const shortKey = typeof msg.pubKeyHex === 'string' && /^[0-9a-f]{16}/.test(msg.pubKeyHex) ? msg.pubKeyHex.slice(0, 16) : null
+        if (!shortKey) return
+        const waiting = queuedForPin(pin).filter(i => typeof i.peer === 'string' && i.peer.startsWith(shortKey))
+        reply('lobby.thread.messages', {
+          pinId, shortKey, pubKeyHex: requesterKey(pin, shortKey),
+          data: withQueued(messagesStore.list(pin.value, 100, shortKey), waiting)
+        })
         break
       }
 
@@ -356,45 +408,33 @@ export function createApiHandler(ws) {
         const safeContent = validateContent(content)
         if (!safeContent) return
         const localId = isFrameId(msg.localId) ? msg.localId : randomUUID()
-        const senderIdentity = identityStore.load()
 
-        // 玄関PIN: pubKeyHex 指定で特定接続者に送信
+        // A public PIN: to one requester (its full key). The requester stays on this PIN, no move
+        // to another one (ADR 0013, 3). The reply waits in the outbox until they are connected.
         if (pin.type === 'lobby') {
-          const { pubKeyHex } = msg
+          // A page opened later knows a requester by its thread (the first 16 characters).
+          const pubKeyHex = requesterKey(pin, msg.pubKeyHex)
           if (!pubKeyHex) return
           let lobbyEntry = lobbyConnections.get(pinId)
           if (lobbyEntry && lobbyEntry.pinValueHash !== pin.valueHash) {
             await destroyPinConnections(pinId)
             lobbyEntry = null
           }
-          const conn = lobbyEntry?.conns?.get(pubKeyHex)
-          if (!conn) return
-
-          // 初回返信 → pin_migrate を自動送信
-          const prevMine = messagesStore.list(pin.value, 1000, pubKeyHex.slice(0, 16)).filter(m => m.isMine)
-          let newPin = null
-          if (prevMine.length === 0) {
-            const newPinValue = generatePin()
-            newPin = pinsStore.create({ value: newPinValue, label: '', expiry: 'none', expiresAt: null, type: 'direct' })
-            conn.write(createPinMigrate(senderIdentity.number, newPinValue))
-            sendEvent('lobby.migrated', { pinId, pubKeyHex, newPinId: newPin.id, newPinValue })
-            sendEvent('inbox.list', { data: buildInbox() })
-          }
-
-          conn.write(createMessage(safeContent))
           // Replying to a requester is what approves them.
-          if (lobbyEntry.peers.get(pubKeyHex)?.consent !== CONSENT.allowed) {
-            setConsent({ pinId, pubKeyHex, expectedKey: pubKeyHex, consent: CONSENT.allowed })
+          // One who was denied stays denied, connected or not.
+          const peer = lobbyEntry?.peers.get(pubKeyHex)
+          if (peer?.consent === CONSENT.denied || requesterConsent(pin, pubKeyHex) === CONSENT.denied) return
+          if (peer) {
+            if (peer.consent !== CONSENT.allowed) setConsent({ pinId, pubKeyHex, expectedKey: pubKeyHex, consent: CONSENT.allowed })
+          } else {
+            trustStore.set(`${lobbyChannelId(pin)}:${pubKeyHex}`, pubKeyHex, CONSENT.allowed)
           }
-          messagesStore.append(pin.value, { from: senderIdentity.number, content: safeContent, isMine: true, pubKeyHex: pubKeyHex.slice(0, 16) })
-          sendEvent('message.sent', {
-            pinId,
-            localId,
-            pubKeyHex,
-            shortKey: pubKeyHex.slice(0, 16),
-            data: { content: safeContent, isMine: true, timestamp: Date.now(), status: 'delivered' }
-          })
-          return { status: 'sent', migratedTo: newPin }
+          const queued = queueReply(pin, pubKeyHex, safeContent, localId)
+          // Shown in the requester's thread at once, as queued until they confirm it.
+          sendEvent('message.queued', { pinId, localId, pubKeyHex, shortKey: pubKeyHex.slice(0, 16), data: { content: safeContent, isMine: true, timestamp: queued.timestamp, status: 'queued' } })
+          const conn = lobbyEntry?.conns.get(pubKeyHex)
+          if (conn) lobbyEntry.senders.get(pubKeyHex)?.flush(conn)
+          return { status: deliveryStatus(localId), localId }
         }
 
         // 通常PIN
@@ -410,19 +450,21 @@ export function createApiHandler(ws) {
         const pending = messageQueue.get(pinId) || []
         pending.push({ id: queued.id, content: safeContent, timestamp: queued.timestamp, pinValueHash: pin.valueHash })
         messageQueue.set(pinId, pending)
-        sendEvent('message.queued', { pinId, localId })
+        sendEvent('message.queued', { pinId, localId, data: { content: safeContent, isMine: true, timestamp: queued.timestamp, status: 'queued' } })
         pushNotifier.queued(pinSeenKey(pin))
         if (entry?.conn) entry.sender.flush(entry.conn)
         return { status: deliveryStatus(localId), localId }
       }
 
       case 'pin.create': {
-        const { expiry: exp = 'none', expiresAt = null } = parseExpiry(expiry)
+        const safeExpiry = validateExpiry(expiry)
+        if (!safeExpiry) return
+        const { expiry: exp = 'none', expiresAt = null } = parseExpiry(safeExpiry)
         // A PIN of one's own choosing, if it is as long as made ones (pin.js).
         const requestedValue = value === undefined || value === null || value === '' ? null : (validatePin(value)?.length === PIN_LENGTH ? value : null)
         if (value !== undefined && value !== null && value !== '' && !requestedValue) return
         const pinValue = requestedValue || generatePin()
-        const pin = pinsStore.create({ value: pinValue, label: validateLabel(label), expiry: exp, expiresAt, type: pinType === 'lobby' ? 'lobby' : 'direct' })
+        const pin = pinsStore.create({ value: pinValue, label: validateLabel(label) ?? '', expiry: exp, expiresAt, type: pinType === 'lobby' ? 'lobby' : 'direct' })
         sendEvent('pin.created', { data: pin })
         sendEvent('inbox.list', { data: buildInbox() })
         await listen(pin)
@@ -448,9 +490,19 @@ export function createApiHandler(ws) {
 
       // Allow or deny the connected or the waiting device; `expectedKey` is the key the user was shown.
       case 'peer.consent': {
-        const { contactId, expectedKey, consent } = msg
+        const { contactId, pubKeyHex, expectedKey, consent } = msg
         if (consent !== CONSENT.allowed && consent !== CONSENT.denied) return
-        return setConsent({ pinId: contactId ? undefined : pinId, contactId, expectedKey, consent })
+        const lobbyPin = !contactId && pinsStore.findById(pinId)
+        if (lobbyPin?.type === 'lobby') {
+          // A page opened later may know the requester by its thread only: the key it was shown.
+          const full = requesterKey(lobbyPin, pubKeyHex)
+          if (!full || typeof expectedKey !== 'string' || expectedKey.length < 16 || !full.startsWith(expectedKey)) return null
+          const peer = setConsent({ pinId, pubKeyHex: full, expectedKey: full, consent })
+          // Every open page drops a denied requester from its list.
+          if (peer && consent === CONSENT.denied) sendEvent('lobby.threads', { pinId, data: lobbyThreads(lobbyPin) })
+          return peer
+        }
+        return setConsent({ pinId: contactId ? undefined : pinId, contactId, pubKeyHex, expectedKey, consent })
       }
 
       case 'pin.revoke': {
@@ -507,15 +559,15 @@ export function createApiHandler(ws) {
       }
 
       case 'chat.start': {
-        const safeNumber = validateNumber(msg.theirNumber)
-        const safePin = validatePin(msg.theirPin)
+        // As typed (the web UI, an agent): full-width, spaces and upper case are taken as the apps do.
+        const safeNumber = validateNumber(normalizeNumber(msg.theirNumber))
+        const safePin = validatePin(normalizePin(msg.theirPin))
         if (!safeNumber || !safePin) return
-        const contact = contactsStore.create({ theirNumber: safeNumber, theirPin: safePin, label: validateLabel(msg.label) })
-        sendEvent('chat.started', { contactId: contact.id, data: contact })
+        const contact = contactsStore.create({ theirNumber: safeNumber, theirPin: safePin, label: validateLabel(msg.label) ?? '' })
+        reply('chat.started', { contactId: contact.id, data: contact })
         sendEvent('contacts.list', { data: buildContacts() })
-        // Queued contact messages are not listed: the web UI shows them when contact.message.sent arrives.
-        const cMsgs = messagesStore.listContact(contact.id)
-        sendEvent('contact.messages.list', { contactId: contact.id, data: cMsgs })
+        // With what still waits in the outbox, shown as queued until it is delivered.
+        reply('contact.messages.list', { contactId: contact.id, data: withQueued(messagesStore.listContact(contact.id), queuedForContact(contact)) })
         if (!contactConnections.has(contact.id)) await openContactConnection(contact)
         // Messages already waiting for them (from an earlier run): their phone may be woken for them,
         // unless it was woken for what waits within the last hour (by this or another 0x0 process).
@@ -539,8 +591,8 @@ export function createApiHandler(ws) {
         if (cEntry?.conn && !trusted(cEntry)) return { status: 'untrusted', peer: cEntry.peer }
         // Always through the outbox; 'contact.message.sent' follows on delivery (ADR 0010).
         const localId = isFrameId(msg.localId) ? msg.localId : randomUUID()
-        queueStore.append({ type: 'contact', theirNumber: contact.theirNumber, pin: contact.theirPin, content: safeCContent, localId })
-        sendEvent('message.queued', { contactId, localId })
+        const cQueued = queueStore.append({ type: 'contact', theirNumber: contact.theirNumber, pin: contact.theirPin, content: safeCContent, localId })
+        sendEvent('message.queued', { contactId, localId, data: { content: safeCContent, isMine: true, timestamp: cQueued.timestamp, status: 'queued' } })
         pushNotifier.queued(contactSeenKey(contactId))
         if (cEntry?.conn) cEntry.sender.flush(cEntry.conn)
         return { status: deliveryStatus(localId), localId }
@@ -553,15 +605,18 @@ export function createApiHandler(ws) {
       case 'pin.label': {
         const { label: pinLabel } = msg
         const targetPin = pinsStore.findById(pinId)
-        if (!targetPin) return
-        pinsStore.update(pinId, { label: validateLabel(pinLabel) })
+        const newPinLabel = validateLabel(pinLabel)
+        if (!targetPin || newPinLabel === null) return
+        pinsStore.update(pinId, { label: newPinLabel })
         sendEvent('inbox.list', { data: buildInbox() })
         break
       }
 
       case 'contact.label': {
         const { contactId, label: newLabel } = msg
-        contactsStore.updateLabel(contactId, newLabel || '')
+        const contactLabel = validateLabel(newLabel)
+        if (contactLabel === null) return
+        contactsStore.updateLabel(contactId, contactLabel)
         sendEvent('contacts.list', { data: buildContacts() })
         break
       }
@@ -573,6 +628,8 @@ export function createApiHandler(ws) {
         contactsStore.remove(removeId)
         if (removed) {
           messagesStore.removeContact(removed.id)
+          // What still waits for them goes with them: nothing goes out to someone removed.
+          queueStore.removeContact(removed.theirNumber, removed.theirPin)
           // A record of my own address (`chat` makes one) shares its channel with my PIN.
           if (removed.theirNumber !== identityStore.load()?.number) {
             trustStore.forget(channelSecret(removed.theirNumber, removed.theirPin).toString('hex'))
@@ -687,7 +744,7 @@ export function createApiHandler(ws) {
       })
     }
     entry.swarm = openChannel(topic, pinProof(identity.number, pin.value), onConnection)
-    entry.discovery = entry.swarm.join(topic, { server: true, client: true })
+    entry.discovery = keepAnnounced(entry.swarm, entry.swarm.join(topic, { server: true, client: true }))
   }
 
   async function openLobbyConnection(pin) {
@@ -697,7 +754,7 @@ export function createApiHandler(ws) {
 
     const topic = channelSecret(identity.number, pin.value)
     const conns = new Map()
-    const entry = { swarm: null, conns, peers: new Map(), pinValueHash: pin.valueHash, channelId: topic.toString('hex') }
+    const entry = { swarm: null, conns, peers: new Map(), senders: new Map(), pinValueHash: pin.valueHash, channelId: topic.toString('hex') }
     lobbyConnections.set(pin.id, entry)
     schedulePinExpiry(pin)
 
@@ -716,10 +773,14 @@ export function createApiHandler(ws) {
       }
       conns.set(pubKeyHex, conn)
       entry.peers.set(pubKeyHex, peer)
-      // Requesters' messages are ACKed (ADR 0010); replies on a public PIN are written as before.
+      // Requesters' messages are ACKed, and replies wait for theirs (ADR 0010).
+      const sender = lobbySender(pin, pubKeyHex)
+      entry.senders.get(pubKeyHex)?.close()
+      entry.senders.set(pubKeyHex, sender)
       conn.sendProof?.()
-      safeWrite(conn, createHello())
+      sender.attach(conn)
       writeName(conn, myName())
+      sender.flush(conn) // only replies the owner wrote wait here, so they are approved
 
       sendEvent('lobby.connected', { pinId: pin.id, pubKeyHex })
 
@@ -733,7 +794,11 @@ export function createApiHandler(ws) {
         const msg = parseMessage(data)
         if (!msg) return
 
-        if (msg.type === 'name') {
+        if (msg.type === 'hello') {
+          sender.onHello(conn, msg)
+        } else if (msg.type === 'ack') {
+          sender.onAck(conn, msg)
+        } else if (msg.type === 'name') {
           storeName(lobbySeenKey(pin, pubKeyHex.slice(0, 16)), pubKeyHex, msg, { pinId: pin.id, pubKeyHex })
         } else if (msg.type === 'message' && typeof msg.content === 'string') {
           const shortKey = pubKeyHex.slice(0, 16)
@@ -769,26 +834,20 @@ export function createApiHandler(ws) {
             }
           })
           await consumeOnce(pin)
-        } else if (msg.type === 'pin_migrate') {
-          // 受け取り側: コンタクト情報を自動更新
-          const contact = contactsStore.findByPublicKey(pubKeyHex)
-          const newPin = validatePin(msg.newPin)
-          if (contact && newPin) {
-            contactsStore.updatePin(contact.id, newPin)
-            sendEvent('contacts.list', { data: buildContacts() })
-          }
         }
       })
 
       conn.on('close', () => {
+        sender.detach(conn)
         if (lobbyConnections.get(pin.id) !== entry || conns.get(pubKeyHex) !== conn) return
         conns.delete(pubKeyHex)
         entry.peers.delete(pubKeyHex)
+        entry.senders.delete(pubKeyHex)
         sendEvent('lobby.disconnected', { pinId: pin.id, pubKeyHex })
       })
     }
     entry.swarm = openChannel(topic, pinProof(identity.number, pin.value), onConnection)
-    entry.discovery = entry.swarm.join(topic, { server: true, client: true })
+    entry.discovery = keepAnnounced(entry.swarm, entry.swarm.join(topic, { server: true, client: true }))
   }
 
   // Write what waits for this PIN on `conn` (the sender keeps it until the peer ACKs).
@@ -830,15 +889,30 @@ export function createApiHandler(ws) {
     })
   }
 
+  // A requester's outbox on a public PIN (lobby-replies.js); 'message.sent' once delivered.
+  function lobbySender(pin, pubKeyHex) {
+    return replySender(pin, pubKeyHex, {
+      setTimer: unrefTimer,
+      onDelivered: (item, { acked }) => {
+        recordOutcome(item.id, acked)
+        sendEvent('message.sent', {
+          pinId: pin.id, localId: item.id, pubKeyHex, shortKey: pubKeyHex.slice(0, 16), acked,
+          data: { content: item.content, isMine: true, timestamp: item.timestamp, status: 'delivered' }
+        })
+      }
+    })
+  }
+
   function contactSender(contact) {
     const matches = i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin
     return createAckSender({
       pending: () => queueStore.loadAll().filter(matches),
       encode: item => createMessage(item.content, item.id),
       delivered: (item, { acked }) => {
-        queueStore.remove(item.id)
+        // Kept once: another process of this home (listen, send) may have delivered it too.
+        const mine = queueStore.remove(item.id)
         const me = identityStore.load()
-        if (me) messagesStore.appendContact(contact.id, { from: me.number, content: item.content, isMine: true, timestamp: item.timestamp, localId: item.id })
+        if (me && mine) messagesStore.appendContact(contact.id, { from: me.number, content: item.content, isMine: true, timestamp: item.timestamp, localId: item.id })
         recordOutcome(item.id, acked)
         sendEvent('contact.message.sent', {
           contactId: contact.id,
@@ -862,7 +936,54 @@ export function createApiHandler(ws) {
     for (const entry of [...connections.values(), ...contactConnections.values()]) {
       if (entry.sender?.status(localId) === 'sent') return 'sent'
     }
+    for (const entry of lobbyConnections.values()) {
+      for (const sender of entry.senders.values()) if (sender.status(localId) === 'sent') return 'sent'
+    }
     return 'queued'
+  }
+
+  // The trust channel of a public PIN; each requester's is this plus `:<their key>`.
+  function lobbyChannelId(pin) {
+    const number = identityStore.load()?.number
+    return number ? channelSecret(number, pin.value).toString('hex') : null
+  }
+
+  // The consent kept for a requester on a public PIN, or undefined.
+  function requesterConsent(pin, key) {
+    const channelId = lobbyChannelId(pin)
+    return channelId ? trustStore.requesters(channelId).find(r => r.key === key)?.consent : undefined
+  }
+
+  // A requester's full key from a full one or from its thread's name (the first 16 characters):
+  // from those kept in trust.json, connected now, stored with a message or waiting for a reply.
+  // null unless exactly one key matches.
+  function requesterKey(pin, ref) {
+    if (typeof ref !== 'string' || !/^[0-9a-f]{16}([0-9a-f]{48})?$/.test(ref)) return null
+    if (KEY_RE.test(ref)) return ref
+    const channelId = lobbyChannelId(pin)
+    const keys = new Set([
+      ...(channelId ? trustStore.requesters(channelId).map(r => r.key) : []),
+      ...(lobbyConnections.get(pin.id)?.conns.keys() ?? []),
+      ...messagesStore.list(pin.value, 1000, ref).map(m => m.pubKeyHex),
+      ...queuedForPin(pin).map(i => i.peer)
+    ])
+    const found = [...keys].filter(k => typeof k === 'string' && KEY_RE.test(k) && k.startsWith(ref))
+    return found.length === 1 ? found[0] : null
+  }
+
+  // A public PIN's threads, each with the requester's full key where it is known (pubKeyHex, else
+  // the thread's name) and its name (shortKey). Denied requesters are left out.
+  function lobbyThreads(pin) {
+    return messagesStore.listLobbyThreads(pin.value).flatMap((thread) => {
+      const shortKey = thread.pubKeyHex
+      const key = requesterKey(pin, shortKey)
+      if (key && requesterConsent(pin, key) === CONSENT.denied) return []
+      return [{ ...thread, pubKeyHex: key ?? shortKey, shortKey }]
+    })
+  }
+
+  function queuedForContact(contact) {
+    return queueStore.loadAll().filter(i => i.type === 'contact' && i.theirNumber === contact.theirNumber && i.pin === contact.theirPin)
   }
 
   function queuedForPin(pin) {
@@ -897,8 +1018,9 @@ export function createApiHandler(ws) {
     })
   }
 
-  // `waiting`: this process stays for them (listenAll), so it is also announced on their address:
-  // their phone, which holds what it has for us, finds us there, as with `c0x0 pipe`.
+  // Their address is only looked on, never announced: on a public PIN many people share it, and a
+  // device announced there would be found by newcomers and taken for its owner. `waiting`: this
+  // process stays for them (listenAll), so it keeps looking at least every WAITING_LOOKUP_MAX_MS.
   async function openContactConnection(contact, { waiting = false } = {}) {
     const topic = channelSecret(contact.theirNumber, contact.theirPin)
     const swarm = createSwarm(topic, pinProof(contact.theirNumber, contact.theirPin))
@@ -908,7 +1030,7 @@ export function createApiHandler(ws) {
 
     sendStatus(target, entry.channelId, 'connecting')
 
-    entry.discovery = swarm.join(topic, { server: waiting, client: true })
+    entry.discovery = swarm.join(topic, { server: false, client: true })
 
     swarm.on('connection', (conn, peerInfo) => {
       conn.on('error', () => {})
@@ -951,7 +1073,8 @@ export function createApiHandler(ws) {
               contactId: contact.id,
               peer,
               claimedName: claimedName(contactSeenKey(contact.id), peer.key),
-              data: { content: msg.content, isMine: false, timestamp: Date.now() }
+              // The message's own id: `listen --exec` hands it on (exec-pending.js).
+              data: { content: msg.content, isMine: false, timestamp: Date.now(), ...(isFrameId(msg.id) ? { messageId: msg.id } : {}) }
             })
           }
         })
@@ -987,7 +1110,7 @@ export function createApiHandler(ws) {
     entry.lookupTimer = unrefTimer(() => {
       entry.lookupTimer = null
       if (contactConnections.get(contactId) !== entry || entry.conn) return
-      Promise.resolve(entry.discovery?.refresh({ client: true, server: entry.waiting })).catch(() => {})
+      Promise.resolve(entry.discovery?.refresh({ client: true, server: false })).catch(() => {})
       scheduleLookup(contactId, entry)
     }, wait)
   }
@@ -1032,7 +1155,11 @@ export function createApiHandler(ws) {
       const peer = entry.peers.get(pubKeyHex) ?? { key: pubKeyHex }
       trustStore.set(`${entry.channelId}:${pubKeyHex}`, pubKeyHex, consent)
       Object.assign(peer, { consent, keyChanged: false })
-      if (consent === CONSENT.denied) entry.conns.get(pubKeyHex)?.destroy?.()
+      if (consent === CONSENT.denied) {
+        // What was written to them and waits in the outbox (lobby-replies.js) never goes out.
+        for (const item of queueStore.loadAll().filter(i => i.type === 'pin' && i.pinId === pinId && i.peer === pubKeyHex)) queueStore.remove(item.id)
+        entry.conns.get(pubKeyHex)?.destroy?.()
+      }
       return peer
     }
 
@@ -1130,6 +1257,10 @@ export function createApiHandler(ws) {
       const last = Math.max(c.createdAt || 0, msgs[msgs.length - 1]?.timestamp || 0)
       return now - last <= RECENT_CONTACT_MS
     })
+    // A contact removed meanwhile (by another process) is not waited for any more.
+    for (const [id, entry] of [...contactConnections]) {
+      if (entry.waiting && !recent.some(c => c.id === id)) await closeContactConnection(id)
+    }
     for (const contact of recent) {
       const entry = contactConnections.get(contact.id)
       if (entry?.waiting) continue
@@ -1173,6 +1304,6 @@ export function createApiHandler(ws) {
   }
 
   // In-process callers (the MCP server) drive the same engine without a WebSocket.
-  return { dispatch, shutdown, listen, listenAll, listenContacts, announced, networkState, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
+  return { dispatch, shutdown, initData, listen, listenAll, listenContacts, announced, networkState, isConnected, connectedPeer, peerName, waitingDevice, setConsent, deliveryStatus, deliveryOutcome }
 }
 

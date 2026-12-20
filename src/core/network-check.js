@@ -15,13 +15,13 @@ const RELAYED = relayUrl() !== null
 const PUBLIC = publicRelays() !== null
 export const NO_UDP_LINES = RELAYED ? [
   '// the relay in ZX0_RELAY does not answer, or refuses its password. nothing can be sent or received',
-  '// details: 0x0 doctor'
+  '// details: c0x0 doctor'
 ] : PUBLIC ? [
   '// no reply over UDP, and none of the public relays in ZX0_PUBLIC_RELAYS can be reached. nothing can be sent or received',
-  '// details: 0x0 doctor'
+  '// details: c0x0 doctor'
 ] : [
   '// no reply over UDP. this network seems to block it, so 0x0 cannot connect from here',
-  '// details and ways around it: 0x0 doctor'
+  '// details and ways around it: c0x0 doctor'
 ]
 
 // For programs: MCP results and pipe events.

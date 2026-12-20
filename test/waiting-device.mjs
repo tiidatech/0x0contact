@@ -285,8 +285,12 @@ try {
     }
     const approved = await run(home, 'approve', wanted.key.slice(0, 16), 'yes').done
     assert.match(approved.out, /approved/)
+    assert.match(approved.out, /\[sent\]/, approved.out)
     assert.strictEqual(approved.code, 0)
-    assert.strictEqual(pins().length, before + 1)
+    // They stay on the public PIN (ADR 0013): no other PIN, no pin_migrate.
+    assert.strictEqual(pins().length, before)
+    assert.deepStrictEqual(wanted.texts(), ['yes'])
+    assert.ok(!wanted.frames.some(f => f.type === 'pin_migrate'), JSON.stringify(wanted.frames))
     assert.deepStrictEqual(bystander.frames, [])
     await wanted.close()
     await bystander.close()

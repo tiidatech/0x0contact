@@ -96,6 +96,25 @@ export function listLobbyThreads(pinValue) {
     })
 }
 
+// A public PIN's messages from every requester, oldest first. Each carries the key of the
+// requester whose thread it is in: the full key when `listen` wrote it, else the first 16 hex
+// characters (the thread's name), also on my own replies.
+export function listLobby(pinValue, limit = 1000) {
+  const all = list(pinValue, limit)
+  for (const t of listLobbyThreads(pinValue)) {
+    for (const m of list(pinValue, limit, t.pubKeyHex)) all.push({ ...m, pubKeyHex: m.pubKeyHex || t.pubKeyHex })
+  }
+  return all.sort((a, b) => a.timestamp - b.timestamp).slice(-limit)
+}
+
+// True when anything was ever kept under this PIN value: the history of a PIN that was
+// revoked, expired or used up stays on disk, as in the apps, and so does a rotated PIN's under
+// its old value.
+export function hasHistory(pinValue) {
+  if (historyOff() || typeof pinValue !== 'string' || !pinValue) return false
+  return fs.existsSync(dirForPin(pinValue))
+}
+
 export function getLatest(pinValue, pubKeyHex = null) {
   const msgs = list(pinValue, 1, pubKeyHex)
   return msgs[msgs.length - 1] || null

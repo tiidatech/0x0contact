@@ -132,6 +132,13 @@ await test('truncateBytes keeps whole characters', () => {
     assert.match(result.error, /too long/)
   })
 
+  await test('safe mode: read_messages says no history is kept', async () => {
+    const pin = await agent.call('create_pin', { once: true })
+    const result = await agent.call('read_messages', { pin: pin.pin })
+    assert.deepStrictEqual(result.messages, [])
+    assert.match(result.note, /no message history/)
+  })
+
   await agent.stop()
 }
 

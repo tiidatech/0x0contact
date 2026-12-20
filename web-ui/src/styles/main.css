@@ -716,3 +716,21 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   color: var(--text);
 }
 .consent-actions { display: flex; gap: 8px; }
+
+/* c0x0 web stopped, or this link no longer opens it */
+.stopped-note {
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+/* why what was written was not sent (too long) */
+.input-note {
+  padding: 6px 16px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.input-note:empty { display: none; }

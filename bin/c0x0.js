@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { InvalidArgumentError, program } from 'commander'
 import { createRequire } from 'node:module'
+import { dirname } from 'node:path'
 import { applySafeModeEnv, SAFE_SUMMARY } from '../src/core/safe-mode.js'
 
 const { version } = createRequire(import.meta.url)('../package.json')
@@ -11,7 +12,7 @@ const cmd = (file, name) => async (...args) =>
   (await import(`../src/commands/${file}.js`))[name](...args)
 
 program
-  .name('0x0')
+  .name('c0x0')
   .description('contact channel for AI agents and humans — share a number + PIN, revoke when done')
   .version(version)
   .option('--home <dir>', 'keep 0x0 data in <dir> instead of ~/.0x0 (same as ZX0_HOME)')
@@ -67,14 +68,14 @@ pin
   .command('new')
   .description('create a new PIN')
   .option('-l, --label <label>', 'label for this PIN')
-  .option('-e, --expires <duration>', 'expiry duration (e.g. 24h, 7d, 1w)')
+  .option('-e, --expires <duration>', 'lifetime from 1h up to 52w (e.g. 24h, 7d, 2w)')
   .option('--once', 'expire after receiving one message')
   .option('--public', 'public PIN for requests (SNS / business card)')
   .action((opts) => pinNew({ ...opts, lobby: !!opts.public }))
 
 pin
   .command('list')
-  .description('list all active PINs')
+  .description('list your active PINs')
   .action(cmd('pin', 'cmdPinList'))
 
 pin
@@ -92,18 +93,21 @@ pin
   .description('show PIN details')
   .action(cmd('pin', 'cmdPinInfo'))
 
-// An address (https://0x0.contact/a#<number>/<pin> or 0x0://<number>/<pin>) can stand
-// in for <number> <pin> in chat, send and pipe.
+// An address (https://0x0.contact/a#<number>/<pin>, 0x0://<number>/<pin> or <number>/<pin>) can stand
+// in for <number> <pin> in chat, send and pipe. Both are taken as the apps take them (full-width,
+// spaces, upper case).
 async function target([first, second, third], wantRest) {
-  const { parseAddress } = await import('../src/core/uri.js')
+  const { parseAddress, normalizeNumber, normalizePin } = await import('../src/core/uri.js')
   const address = parseAddress(first)
-  const [number, pin, rest, extra] = address ? [address.number, address.pin, second, third] : [first, second, third, undefined]
+  const [number, pin, rest, extra] = address
+    ? [address.number, address.pin, second, third]
+    : [normalizeNumber(first), normalizePin(second), third, undefined]
   if (!number || !pin || extra !== undefined || (rest !== undefined) !== wantRest) return null
   return { number, pin, rest }
 }
 
-function usage(text) {
-  console.log(`// usage: ${text}`)
+function usage(text, stream = process.stdout) {
+  stream.write(`// usage: ${text}\n`)
   process.exitCode = 1
 }
 
@@ -121,6 +125,7 @@ const send = cmd('send', 'cmdSend')
 program
   .command('send <address-or-number> <pin-or-message> [message]')
   .description('send a single message and exit')
+  .addHelpText('after', '\na message that starts with - goes after --:\n  c0x0 send <address> -- "-1 from me"')
   .action(async (to, second, third) => {
     const t = await target([to, second, third], true)
     if (!t) return usage('send <address> <message> or send <number> <pin> <message>')
@@ -130,21 +135,21 @@ program
 const inbox = cmd('inbox', 'cmdInbox')
 program
   .command('inbox')
-  .description('show inbox (all pins)')
+  .description('show your PINs and your conversations with contacts')
   .option('--json', 'output as JSON')
   .action((opts) => inbox(opts))
 
 const read = cmd('read', 'cmdRead')
 program
-  .command('read <pin>')
-  .description('read messages for a specific PIN')
+  .command('read <pin-or-address> [pin]')
+  .description('read messages on one of your PINs, or with a contact (address, number + pin, or contact id)')
   .option('--json', 'output as JSON')
-  .action((p, opts) => read(p, opts))
+  .action((p, second, opts) => read(p, second, opts))
 
 const listen = cmd('listen', 'cmdListen')
 program
   .command('listen')
-  .description('listen for incoming messages (daemon mode)')
+  .description('wait for messages on your PINs and from recent contacts (daemon mode)')
   .option('-p, --pin <pin>', 'listen on a specific PIN only')
   .option('--json', 'one JSON object per message on stdout (the // lines go to stderr)')
   .option('--exec <command>', 'run <command> for each message, with the message as JSON on its stdin')
@@ -162,7 +167,12 @@ program
   .description('stdio mode for agents (JSON stream)')
   .action(async (to, pin) => {
     const t = await target([to, pin], false)
-    if (!t) return usage('pipe <address> or pipe <number> <pin>')
+    // stdout of pipe is JSON only: the same event as for an address that is not one, usage on stderr
+    if (!t) {
+      const { INVALID_ADDRESS } = await import('../src/commands/pipe.js')
+      process.stdout.write(JSON.stringify(INVALID_ADDRESS) + '\n')
+      return usage('pipe <address> or pipe <number> <pin>', process.stderr)
+    }
     await pipe(t.number, t.pin)
   })
 
@@ -171,7 +181,7 @@ program
   .command('setup')
   .description('create your number if needed, issue a PIN, and print your shareable address')
   .option('-l, --label <label>', 'who this contact is for')
-  .option('-e, --expires <duration>', 'expiry duration (e.g. 24h, 7d, 1w)')
+  .option('-e, --expires <duration>', 'lifetime from 1h up to 52w (e.g. 24h, 7d, 2w)')
   .option('--once', 'expire after receiving one message')
   .option('--json', 'machine-readable output')
   .action((opts) => setup(opts))
@@ -206,7 +216,7 @@ program
   .option('-p, --port <port>', 'port number', '3000')
   .option('--no-open', 'do not open browser automatically')
   .option('--lan', 'expose to local network (mobile access)')
-  .action((opts) => web({ port: parseInt(opts.port), noOpen: !opts.open, lan: !!opts.lan }))
+  .action((opts) => web({ port: opts.port, noOpen: !opts.open, lan: !!opts.lan }))
 
 // contact subcommands
 const contact = program.command('contact').description('manage contacts')
@@ -240,18 +250,20 @@ program
 
 program
   .command('requests')
-  .description('show pending requests from your public PINs')
+  .description('show who wrote to your public PINs, and whom you replied to')
   .action(cmd('requests', 'cmdRequests'))
 
 program
   .command('approve <shortKey> <message>')
-  .description('approve a request by replying (creates a dedicated PIN automatically)')
+  .description('approve a request by replying (they stay on your public PIN; queued if they are not connected)')
   .action(cmd('approve', 'cmdApprove'))
 
 program
   .command('queue')
   .description('show pending offline messages (TTL: 72h)')
   .option('--send', 'try to send them now, then exit')
+  .option('--remove <id>', 'take one back (the id `queue` shows), so it is not sent')
+  .option('--clear', 'take all of them back')
   .action(cmd('queue', 'cmdQueue'))
 
 program
@@ -297,4 +309,53 @@ if (process.env.ZX0_IDENTITY_V2 === 'on') {
     .action(cmd('route', 'cmdRouteSend'))
 }
 
-await program.parseAsync()
+// Failures people can fix themselves get one line and exit 1 instead of a stack trace. Anything
+// else is a bug and keeps its stack trace, so it can be reported.
+const FS_REASON = {
+  EACCES: 'permission denied',
+  EPERM: 'permission denied',
+  ENOTDIR: 'a file is where a directory should be',
+  EISDIR: 'a directory is where a file should be',
+  EROFS: 'read-only file system',
+  ENOSPC: 'disk full',
+  EDQUOT: 'disk quota reached'
+}
+
+function knownFailure(error) {
+  switch (error?.code) {
+    case 'INVALID_LEGACY_IDENTITY':
+      return `// ${error.path || 'identity.json'} is damaged. set your number again: c0x0 restore <your number> --force`
+    case 'INVALID_IDENTITY_ANCHOR':
+      return `// ${error.message.replace(/^invalid identity anchor: /, '')} is damaged. put back a good copy, or move it and human-identity.json away`
+    case 'IDENTITY_ANCHOR_BUSY':
+      return `// another c0x0 is setting up this home. if none is, delete ${error.message.replace(/^.*: /, '').replace(/\.json$/, '.lock')} and try again`
+    case 'ZX0_DAMAGED_FILE':
+      // Moving these two away is not harmless, so the line says what they hold.
+      if (error.kind === 'peer-secret') {
+        return `// ${error.path} is damaged. it holds this device's key: put back a good copy (without it, everyone you talk to sees a new device and has to let it in again)`
+      }
+      if (error.kind === 'trust') {
+        return `// ${error.path} is damaged: nobody can connect until it is fixed. put back a good copy (without it, the next device on each chat is trusted as if new)`
+      }
+      return `// ${error.path} is damaged${error.changing ? ', so nothing was changed' : ''}. fix it or move it away`
+    case 'ZX0_LOCK_BUSY':
+      return `// ${error.path.replace(/\.lock$/, '')} is in use by another c0x0 and did not come free. try again`
+    case 'ABORT_ERR':
+      return '// cancelled'
+  }
+  if (FS_REASON[error?.code] && error.path) {
+    // A temporary or lock file next to the real one says nothing to the reader: name its directory.
+    const where = /\.(tmp|lock)$/.test(error.path) ? dirname(error.path) : error.path
+    return `// cannot use ${where} (${FS_REASON[error.code]})`
+  }
+  return null
+}
+
+try {
+  await program.parseAsync()
+} catch (error) {
+  const line = knownFailure(error)
+  if (!line) throw error
+  console.error(line)
+  process.exit(error.code === 'ABORT_ERR' ? 130 : 1)
+}

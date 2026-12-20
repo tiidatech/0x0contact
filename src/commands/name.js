@@ -5,6 +5,11 @@ import { myName, setMyName } from '../storage/profile.js'
 // c0x0 name [name] / c0x0 name --clear: the name people you talk to see next to your device's
 // code. It is yours to choose; they see it as unchecked (docs/adr/0017).
 export async function cmdName(value, opts = {}) {
+  if (opts.clear && value !== undefined) {
+    console.log(chalk.gray('// give a name or --clear, not both'))
+    process.exitCode = 1
+    return
+  }
   if (opts.clear) {
     setMyName('')
     console.log(chalk.gray('// name cleared'))
@@ -21,6 +26,10 @@ export async function cmdName(value, opts = {}) {
     process.exitCode = 1
     return
   }
-  console.log(name ? chalk.gray('// my_name ') + chalk.white(name) : chalk.gray('// name cleared'))
+  if (!name) {
+    console.log(chalk.gray('// name cleared'))
+    return
+  }
+  console.log(chalk.gray('// my_name ') + chalk.white(name))
   console.log(chalk.gray('// people see it from your next connection, next to your device code'))
 }

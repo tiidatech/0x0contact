@@ -161,6 +161,30 @@ test('parseAddress() — link form variants', () => {
   ]) assert.deepStrictEqual(uri.parseAddress(text), want, text)
 })
 
+test('parseAddress() — as the apps take it: full-width, upper case, spaces, dash look-alikes', () => {
+  const want = { number: NUM, pin: 'c0ffee' }
+  for (const text of [
+    'https://0x0.contact/a#0x0-293-4471-0038/C0FFEE',
+    'https://0x0.contact/a#0X0-293-4471-0038/c0ffee',
+    '0X0://0X0-293-4471-0038/C0FFEE',
+    'ｈｔｔｐｓ：／／０ｘ０．ｃｏｎｔａｃｔ／ａ＃０ｘ０－２９３－４４７１－００３８／ｃ０ｆｆｅｅ',
+    '　0x0://0x0-293-4471-0038/c0ffee　',
+    // As `c0x0 listen --json` reports `from`.
+    '0x0-293-4471-0038/c0ffee',
+    ' 0X0-293-4471-0038/C0FFEE '
+  ]) assert.deepStrictEqual(uri.parseAddress(text), want, text)
+})
+
+test('normalizeNumber() / normalizePin() — typed number and PIN', () => {
+  for (const text of ['0x0-293-4471-0038', '０ｘ０－２９３－４４７１－００３８', '0X0-293-4471-0038', ' 0x0ー293ー4471ー0038 ', '293-4471-0038', '29344710038']) {
+    assert.strictEqual(uri.normalizeNumber(text), NUM, text)
+  }
+  for (const text of ['2934471003', '0x0-293-4471-00381', 'abc']) assert.ok(!uri.NUMBER_RE.test(uri.normalizeNumber(text)), text)
+  assert.strictEqual(uri.normalizePin(' C0FFEE '), 'c0ffee')
+  assert.strictEqual(uri.normalizePin('ｃ０ＦＦｅｅ'), 'c0ffee')
+  assert.strictEqual(uri.normalizeNumber(undefined), undefined)
+})
+
 test('parseAddress() — legacy 0x0:// form still works', () => {
   assert.deepStrictEqual(uri.parseAddress('0x0://0x0-293-4471-0038/c0ffee'), { number: NUM, pin: 'c0ffee' })
 })
@@ -178,7 +202,6 @@ test('parseAddress() — rejects other hosts, paths, bad numbers/PINs, v2 invita
     'https://0x0.contact/a',
     'https://0x0.contact/a#0x0-293-4471-0038',
     'https://0x0.contact/a#0x0-83-1317-6614/c0ffee',
-    'https://0x0.contact/a#0x0-293-4471-0038/EEDB4C',
     'https://0x0.contact/a#0x0-293-4471-0038/abc',
     'https://0x0.contact/a#0x0-293-4471-0038/c0ffee/x',
     'https://0x0.contact/a#%E0%A4%A',
@@ -616,6 +639,71 @@ test('0x0 send — address と追加の引数はエラー (ネットワークに
   assert.throws(() => run('chat 0x0-999-1234-0001'), e => /usage: chat/.test(e.stdout))
 })
 
+test('0x0 send — <number>/<pin> (as listen --json reports from) is an address', () => {
+  // With a fourth argument it is refused before the network: the form was taken as an address.
+  assert.throws(() => run('send 0x0-999-1234-0001/b4c5d6 b4c5d6 hello'), e => /usage: send/.test(e.stdout))
+  assert.throws(() => run('send 0x0-999-1234-0001/b4c5d6 "   "'), e => e.status === 1 && /message is empty/.test(e.stdout))
+})
+
+test('0x0 send — own address, blank and too long messages are refused before anything is opened', () => {
+  const me = run('whoami').match(/0x0-\d{3}-\d{4}-\d{4}/)[0]
+  assert.throws(() => run(`send ${me} a3f9 hello`), e => e.status === 1 && /not sent: that is your own address/.test(e.stdout))
+  assert.throws(() => run(`send 0x0-999-1234-0001 b4c5d6 '   '`), e => e.status === 1 && /not sent: the message is empty/.test(e.stdout))
+  assert.throws(() => run(`send 0x0-999-1234-0001 b4c5d6 "$(printf '\\n')"`), e => e.status === 1 && /the message is empty/.test(e.stdout))
+  const emoji = '😀'.repeat(32_769)
+  assert.throws(() => execSync(`${CLI} send 0x0-999-1234-0001 b4c5d6 "$MSG"`, { env: { ...ENV, MSG: emoji }, cwd: CLI_DIR, encoding: 'utf8' }),
+    e => e.status === 1 && /too long: 65538 of at most 65536 \(most emoji count as 2\)/.test(e.stdout))
+})
+
+test('0x0 contact add — full-width and upper case are taken; a bad address is refused', () => {
+  run(`contact add ０ｘ０－９９９－１２３４－０００３ D7E8F9 --label widecontact`)
+  assert.match(run('contact list'), /0x0-999-1234-0003\/d7e8f9  \[widecontact\]/)
+  assert.throws(() => run('contact add 0x0-999-1234 d7e8f9'), e => e.status === 1 && /not saved: .* is not an address/.test(e.stdout))
+})
+
+test('0x0 queue — one line a message, uncut emoji, a plain date, time left rounded up; --remove / --clear', () => {
+  runScript(`
+    import fs from 'fs'
+    import path from 'path'
+    import os from 'os'
+    import * as q from './src/storage/queue.js'
+    q.removeAll()
+    q.append({ type: 'contact', theirNumber: '0x0-999-1234-0001', pin: 'b4c5d6', content: 'line one\\nline two', localId: 'aaaa1111-0000-4000-8000-000000000001' })
+    q.append({ type: 'contact', theirNumber: '0x0-999-1234-0001', pin: 'b4c5d6', content: 'x'.repeat(59) + '😀' + 'y', localId: 'bbbb2222-0000-4000-8000-000000000002' })
+    q.append({ type: 'contact', theirNumber: '0x0-999-1234-0002', pin: 'c5d6e7', content: 'soon gone', localId: 'cccc3333-0000-4000-8000-000000000003' })
+    // The last one has 30 minutes left.
+    const file = path.join(os.homedir(), '.0x0', 'queue.jsonl')
+    const items = fs.readFileSync(file, 'utf8').trim().split('\\n').map(l => JSON.parse(l))
+    items[2].expiresAt = Date.now() + 30 * 60_000
+    fs.writeFileSync(file, items.map(i => JSON.stringify(i)).join('\\n') + '\\n')
+  `)
+  const out = run('queue')
+  assert.match(out, /aaaa1111  → 0x0-999-1234-0001 \/ b4c5d6\n +line one ⏎ line two\n/, out)
+  assert.match(out, / x{59}😀…\n/, out)
+  assert.doesNotMatch(out, /\uFFFD/, out)
+  assert.match(out, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}  \/\/ TTL: 72h remaining/, out)
+  assert.match(out, /TTL: 30m remaining/, out)
+  assert.match(out, /c0x0 listen/, out)
+
+  assert.match(run('queue --remove cccc'), /removed cccc3333/)
+  assert.throws(() => run('queue --remove cccc'), e => e.status === 1 && /not queued: cccc/.test(e.stdout))
+  assert.doesNotMatch(run('queue'), /soon gone/)
+
+  // Removing a contact drops what waits for it; the other contact's stays.
+  runScript(`
+    import * as q from './src/storage/queue.js'
+    q.append({ type: 'contact', theirNumber: '0x0-999-1234-0002', pin: 'c5d6e7', content: 'to a removed contact' })
+  `)
+  const id = run('contact list').match(/^(\w{8})  0x0-999-1234-0002\/c5d6e7/m)[1]
+  assert.match(run(`contact remove ${id}`), /removed: \w{8}, and 1 queued message\(s\) to them/)
+  const after = run('queue')
+  assert.doesNotMatch(after, /to a removed contact/, after)
+  assert.match(after, /2 pending message/, after)
+
+  assert.match(run('queue --clear'), /removed 2 queued message\(s\)/)
+  assert.match(run('queue'), /no pending messages/)
+})
+
 section('CLI smoke: qr')
 
 test('0x0 qr <pin> — QRコードが表示される', () => {
@@ -627,8 +715,9 @@ test('0x0 qr <pin> — QRコードが表示される', () => {
     passed++
     return
   }
-  const pin = pins[0].value
+  const pin = pins[0].pin // (was .value, undefined: qr then said "not found" with exit 0 and this passed)
   const out = run(`qr ${pin}`)
+  assert(out.includes(pin), 'QR output names the address')
   assert(out.length > 10, 'QR output too short')
 })
 

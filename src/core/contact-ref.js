@@ -17,9 +17,10 @@ export function resolveContactRef(contacts, input) {
 }
 
 // `approve`: one requester among { pubKeyHex } threads, whose names are the first 16 characters
-// of the key. A full 64-character key is accepted too and then has to match completely.
+// of the key. A full 64-character key is accepted too and then has to match completely, and so is
+// the device code `listen` and `requests` show (`b230-5ef6`, the key's first 8).
 export function resolveRequesterRef(threads, input) {
-  const ref = typeof input === 'string' ? input.trim().toLowerCase().replace(/…$/, '') : ''
+  const ref = typeof input === 'string' ? input.trim().toLowerCase().replace(/…$/, '').replace(/^([0-9a-f]{4})-([0-9a-f]{4})$/, '$1$2') : ''
   if (!/^[0-9a-f]{1,64}$/.test(ref)) return { status: 'none' }
   const { item, ...found } = resolveRef(threads, t => t.pubKeyHex, ref.slice(0, 16))
   if (!item) return found

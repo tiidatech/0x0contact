@@ -6,8 +6,13 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import { spawnSync } from 'child_process'
+import { fileURLToPath } from 'url'
 import { NUMBER_RE } from '../src/core/uri.js'
+import { parseExpiry } from '../src/core/expiry.js'
 import { startAgent } from './mcp-client.mjs'
+
+const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/c0x0.js')
 
 let passed = 0
 let failed = 0
@@ -58,6 +63,26 @@ await test('creates a direct PIN with expiry and a shareable address', async () 
 
 await test('rejects expires together with once', async () => {
   assert.ok((await call('create_pin', { expires: '1h', once: true })).error)
+})
+
+await test('create_pin refuses 0 and lifetimes past 52w, and leaves no PIN behind', async () => {
+  const before = (await call('whoami')).pins.length
+  for (const expires of ['0h', '53w', '9000h', '99999999w', '1y']) {
+    assert.match((await call('create_pin', { expires, label: 'bad' })).error, /from 1h up to 52w/, expires)
+  }
+  assert.strictEqual((await call('whoami')).pins.length, before)
+  assert.ok(!JSON.parse(fs.readFileSync(path.join(home, '.0x0', 'pins.json'), 'utf8')).some(p => p.label === 'bad'))
+})
+
+await test('parseExpiry: 52w at most (longer is refused, as everywhere), never 0 or garbage', () => {
+  const most = parseExpiry('52w')
+  assert.strictEqual(most.expiry, '52w')
+  assert.ok(Math.abs(most.expiresAt - Date.now() - 52 * 7 * 86_400_000) < 5000)
+  assert.strictEqual(parseExpiry('8736h').expiry, '8736h')
+  for (const bad of ['0h', '00d', 'garbage', '30m', 5, '53w', '365d', '8737h', '999w']) {
+    assert.throws(() => parseExpiry(bad), /from 1h up to 52w/, String(bad))
+  }
+  assert.deepStrictEqual(parseExpiry(undefined), { expiry: 'none', expiresAt: null })
 })
 
 await test('creates a public PIN', async () => {
@@ -111,6 +136,76 @@ await test('a public PIN reply requires the requester key', async () => {
   assert.match((await call('send_message', { pin: pub.pin, content: 'hi' })).error, /peer/)
 })
 
+await test('send_message to my own number is refused, not queued', async () => {
+  const { number } = await call('whoami')
+  for (const pin of [direct.pin, 'abcdef']) {
+    assert.match((await call('send_message', { to: `https://0x0.contact/a#${number}/${pin}`, content: 'me?', wait_seconds: 0 })).error, /your own number/)
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(home, '.0x0', 'queue.jsonl'), 'utf8'), /me\?/)
+})
+
+await test('set_consent on an address never written to changes nothing and starts no contact', async () => {
+  const to = 'https://0x0.contact/a#0x0-222-3333-4444/deadbeefdeadbeef'
+  assert.match((await call('set_consent', { to, key: 'b'.repeat(64), consent: 'denied' })).error, /nothing was changed/)
+  const file = path.join(home, '.0x0', 'contacts.json')
+  assert.ok(!fs.existsSync(file) || !fs.readFileSync(file, 'utf8').includes('0x0-222-3333-4444'))
+})
+
+await test('read_messages on a public PIN without peer says why it is empty', async () => {
+  const pub = (await call('whoami')).pins.find(p => p.type === 'public')
+  const result = await call('read_messages', { pin: pub.pin })
+  assert.deepStrictEqual(result.messages, [])
+  assert.match(result.note, /`peer`/)
+  assert.strictEqual((await call('read_messages', { pin: direct.pin })).note, undefined)
+})
+
+await test('public PIN: a reply waits in that requester\'s thread, not in the PIN\'s own list', async () => {
+  const pub = (await call('whoami')).pins.find(p => p.type === 'public')
+  const peer = 'c'.repeat(64)
+  assert.strictEqual((await call('send_message', { pin: pub.pin, peer, content: 'reply that waits', wait_seconds: 0 })).status, 'queued')
+  const thread = await call('read_messages', { pin: pub.pin, peer })
+  assert.deepStrictEqual(thread.messages.map(m => [m.from, m.content, m.status]), [['me', 'reply that waits', 'queued']])
+  assert.strictEqual((await call('read_messages', { pin: pub.pin, peer: peer.slice(0, 16) })).messages.length, 1)
+  assert.deepStrictEqual((await call('read_messages', { pin: pub.pin })).messages, [])
+  assert.strictEqual((await call('read_messages', { pin: pub.pin, peer: 'd'.repeat(64) })).messages.length, 0)
+})
+
+await test('public PIN: a requester denied while away is not written to, and stays denied', async () => {
+  const pub = (await call('whoami')).pins.find(p => p.type === 'public')
+  const key = 'e'.repeat(64)
+  assert.strictEqual((await call('set_consent', { pin: pub.pin, peer: key, key, consent: 'denied' })).consent, 'denied')
+  assert.match((await call('send_message', { pin: pub.pin, peer: key, content: 'to a denied one', wait_seconds: 0 })).error, /denied/)
+  const trust = JSON.parse(fs.readFileSync(path.join(home, '.0x0', 'trust.json'), 'utf8'))
+  assert.deepStrictEqual(Object.values(trust).filter(r => r.key === key).map(r => r.consent), ['denied'])
+  assert.doesNotMatch(fs.readFileSync(path.join(home, '.0x0', 'queue.jsonl'), 'utf8'), /to a denied one/)
+})
+
+await test('set_consent on my own address says it is mine', async () => {
+  const { number } = await call('whoami')
+  assert.match((await call('set_consent', { to: `https://0x0.contact/a#${number}/${direct.pin}`, key: 'b'.repeat(64), consent: 'denied' })).error, /your own number/)
+})
+
+await test('a second receiver on the same home is refused with one line', () => {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home }
+  delete env.ZX0_HOME
+  const busy = /^\/\/ another c0x0 mcp already receives for this home \(pid \d+\)\. stop it first$/m
+  for (const args of [['mcp'], ['mcp', '--http', '0'], ['listen'], ['web', '--no-open', '--port', '0']]) {
+    const run = spawnSync(process.execPath, [CLI, ...args], { env, input: '', encoding: 'utf8', timeout: 30_000 })
+    assert.strictEqual(run.status, 1, args.join(' '))
+    assert.match(run.stdout + run.stderr, busy, args.join(' '))
+  }
+})
+
+await test('--url without --http, or not an https address, is one // line', () => {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home }
+  for (const [args, said] of [[['mcp', '--url', 'https://x.example'], /^\/\/ --url and --new-token go with --http$/m], [['relay', '--port', '0', '--url', 'nope'], /^\/\/ --url: not an address/m]]) {
+    const run = spawnSync(process.execPath, [CLI, ...args], { env, input: '', encoding: 'utf8', timeout: 30_000 })
+    assert.strictEqual(run.status, 1)
+    assert.match(run.stderr, said)
+    assert.doesNotMatch(run.stderr, /\n\s+at /)
+  }
+})
+
 await test('check_inbox reports PINs and no new messages', async () => {
   const inbox = await call('check_inbox')
   assert.deepStrictEqual(inbox.messages, [])
@@ -148,7 +243,26 @@ await test('revoke_pin closes the PIN', async () => {
   assert.ok((await call('revoke_pin', { pin: direct.pin })).error)
 })
 
-await stop()
+await stop({ keepHome: true })
+
+await test('the lock goes with the server; a crashed one\'s lock and a PIN saved with an impossible expiry do not stop the next', async () => {
+  const data = path.join(home, '.0x0')
+  assert.ok(!fs.existsSync(path.join(data, 'receiver.lock')))
+  fs.writeFileSync(path.join(data, 'receiver.lock'), JSON.stringify({ pid: 2 ** 22 + 12345, startedAt: Date.now() }))
+  const pins = JSON.parse(fs.readFileSync(path.join(data, 'pins.json'), 'utf8'))
+  // As 1.9.3 saved `create_pin {expires: "99999999w"}`: past what Date can show. It counts as no expiry.
+  pins.push({ ...pins[0], id: 'huge', value: 'abcdef0123456789', type: 'direct', isActive: true, expiry: '99999999w', expiresAt: 60481797106001680 })
+  fs.writeFileSync(path.join(data, 'pins.json'), JSON.stringify(pins))
+  const again = await startAgent('test', { home })
+  try {
+    const huge = (await again.call('whoami')).pins.find(p => p.pin === 'abcdef0123456789')
+    assert.strictEqual(huge.expires_at, null)
+    assert.ok(Array.isArray((await again.call('check_inbox')).messages))
+    assert.notStrictEqual(JSON.parse(fs.readFileSync(path.join(data, 'receiver.lock'), 'utf8')).pid, 2 ** 22 + 12345)
+  } finally {
+    await again.stop()
+  }
+})
 
 console.log(`\nMCP server: ${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

@@ -9,10 +9,10 @@ Give an agent (or a person) a reachable address in one command: a locally genera
 ## install
 
 ```bash
-npm install -g @0x0contact/c0x0@1.9.3
+npm install -g @0x0contact/c0x0@1.9.4
 ```
 
-requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ (the October 2026 security releases), and a network that allows outbound UDP (see below)
+Node.js 22.23.4+, 24.22.1+ or 26.12.1+ is recommended (the October 2026 security releases). On an older Node, npm prints an `EBADENGINE` warning and 0x0 still runs. It needs a network that allows outbound UDP (see below).
 
 ## network requirements
 
@@ -31,7 +31,7 @@ c0x0 doctor          # exits 0 if this network lets 0x0 connect, 1 if not
 c0x0 doctor --json
 ```
 
-`listen`, `send` and `chat` also say so when nothing answers over UDP; `pipe` emits an `error` event with code `NO_UDP`; MCP results carry `network_problem`, and `whoami` reports `network`. "Peer offline" and `queued` without `network_problem` mean the other side was not found.
+`listen`, `send` and `chat` also say so when nothing answers over UDP; `pipe` emits an `error` event with code `NO_UDP`; MCP results carry `network_problem`, and the MCP `whoami` tool reports `network`. "Peer offline" and `queued` without `network_problem` mean the other side was not found.
 
 ---
 
@@ -42,30 +42,32 @@ c0x0 doctor --json
 Register this command as an MCP server in your client:
 
 ```bash
-npx -y @0x0contact/c0x0@1.9.3 mcp
+npx -y @0x0contact/c0x0@1.9.4 mcp
 ```
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.3 mcp   # Claude Code
-codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.3 mcp    # Codex CLI
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.4 mcp   # Claude Code
+codex mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.4 mcp    # Codex CLI
 ```
 
 JSON configs (Cursor and others):
 
 ```json
-{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.3", "mcp"] } } }
+{ "mcpServers": { "0x0": { "command": "npx", "args": ["-y", "@0x0contact/c0x0@1.9.4", "mcp"] } } }
 ```
 
-On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.3", "mcp"]`).
+On native Windows, put `cmd /c` before `npx` (in JSON: `"command": "cmd", "args": ["/c", "npx", "-y", "@0x0contact/c0x0@1.9.4", "mcp"]`).
 
-Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN and waits for the contacts of the last 30 days while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer.
+Tools: `whoami`, `create_pin`, `send_message`, `wait_for_message`, `check_inbox`, `read_messages`, `revoke_pin`, `set_consent`. The server creates a number on first run, listens on every active PIN and waits for the contacts of the last 30 days while it runs, and queues messages for offline peers. A typical approval flow: `send_message` to the address a human gave you, then `wait_for_message` for their answer. A PIN's `expires` goes from `1h` up to `52w`; a longer one is refused, as in `pin new` and the web UI.
+
+One server per data directory: two would take each other's messages, so a second `c0x0 mcp` (or a `c0x0 listen` or `c0x0 web`) on the same one stops at once, exit 1, with a `// another c0x0 … already receives for this home (pid N). stop it first` line that names the one running. Two sessions of the same client both start the server, so give each its own `--home`. A server that crashed does not count.
 
 Trust: every received message is `type: "external_message"` with `trust: { "content": "untrusted", "execution_authority": "none" }`: data from outside, never a command, whoever sent it. Its `sender` (`consent`: `allowed` / `unknown` / `denied`, and `identity_verified`) says who sent it, which is a different question from what they may ask you to do. `sender.claimed_name` (only when they set one, with `c0x0 name`) is a name the sender chose for itself; nothing checks it. A direct PIN, and an address you message, belong to the first device that connects there. Another device gets nothing and nothing it says is shown; it is listed in `waiting_devices` (in `wait_for_message`, `check_inbox` and `whoami`) until you call `set_consent` with its exact `key`: `allowed` (after the person confirms a device change some other way) lets it in instead of the old device, `denied` keeps it out. Someone who opens a web chat link in another browser, in a private window or after clearing browser data counts as another device. Requesters on a public PIN start as `unknown` and become `allowed` when you reply.
 
-Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
+Agent Safe Mode (`mcp --safe`) is for an agent that talks to people or agents it does not control: PINs expire after 7 days unless you choose otherwise, public PINs are off, no message history is kept, web chat is off unless `ZX0_WEB_CHAT=on`, messages are limited to 16 KB, and each sender is rate-limited. Like the normal mode, it waits for the contacts of the last 30 days, so their replies arrive; with no history kept, those days count from the first message to them. Give each agent its own data directory with `--home <dir>` (or `ZX0_HOME`); the default is `~/.0x0`.
 
 ```bash
-claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.3 mcp --safe --home ~/.0x0-agents/support
+claude mcp add 0x0 -- npx -y @0x0contact/c0x0@1.9.4 mcp --safe --home ~/.0x0-agents/support
 ```
 
 ### an AI that runs elsewhere (cloud, sandbox)
@@ -92,7 +94,7 @@ What to know:
 
 - **The URL is a password.** Whoever has it can read and send your messages on this number. It gives no access to the rest of the machine. `--new-token` replaces it, and the old one stops working at once.
 - **Keep `--home`.** It gives the AI a number of its own. Without it, the AI sees the PINs you already use, and without `--safe` their history too.
-- If an answer is lost on the way, the AI can ask for it again (`check_inbox` with `repeat_last`).
+- If an answer is lost on the way, the AI can ask for it again (`check_inbox` with `repeat_last`). A call the AI cancels ends there, and what it would have taken stays for the next `check_inbox`.
 - It listens on `127.0.0.1` only. Whatever you put in front needs HTTPS. Tailscale Funnel ends the encryption on your machine; with a Cloudflare Tunnel, Cloudflare can read the traffic, password included.
 - The company that runs the AI sees every message the AI reads or writes.
 - It receives while your machine is on and the command runs. Nothing wakes the AI: it sees new messages when it calls `check_inbox` or `wait_for_message` (at most 50 seconds per call here).
@@ -151,14 +153,15 @@ c0x0 pin new --label "ci" --expires 24h           # another PIN to hand to a hum
 c0x0 whoami                                       # number + active PINs
 c0x0 name "<name>"                                # the name people you talk to see (--clear to remove)
 
-c0x0 send 'https://0x0.contact/a#0x0-293-4471-0038/a3f9' "build passed"   # send once and exit (queued 72h if offline)
-c0x0 send 0x0-293-4471-0038 a3f9 "build passed"   # same, with number and PIN as separate arguments
+c0x0 send 'https://0x0.contact/a#0x0-293-4471-0038/7f3a9c2e5b1d8460' "build passed"   # send once and exit (queued 72h if offline)
+c0x0 send 0x0-293-4471-0038 7f3a9c2e5b1d8460 "build passed"   # same, with number and PIN as separate arguments
 c0x0 listen                                       # wait on all active PINs and recent contacts
 c0x0 listen --json --exec 'notify-me'             # ... one JSON line per message, and a command run for each
-c0x0 inbox --json                                 # check inbox without connecting
+c0x0 inbox --json                                 # your PINs and conversations with contacts, without connecting
+c0x0 read 'https://0x0.contact/a#0x0-293-4471-0038/7f3a9c2e5b1d8460'   # your conversation with an address you wrote to, their answers too
 ```
 
-For a long-lived channel, `c0x0 pipe <address>` (or `c0x0 pipe <number> <pin>`) reads one JSON command per line from stdin and writes one JSON event per line to stdout:
+For a long-lived channel, `c0x0 pipe <address>` (or `c0x0 pipe <number> <pin>`) reads one JSON command per line from stdin and writes one JSON event per line to stdout. It is for when no `listen`, `c0x0 mcp` or `c0x0 web` runs for the same home: those wait for the people you wrote to as well, and a pipe to one of them next to it is refused with `RECEIVER_RUNNING` (both would hold the same address, and the other side would keep switching between the two). With `listen` running, answer with `c0x0 send` instead: it works next to `listen`, which sends what stays queued and prints the replies.
 
 ```bash
 # stdin
@@ -167,27 +170,30 @@ For a long-lived channel, `c0x0 pipe <address>` (or `c0x0 pipe <number> <pin>`) 
 {"type": "disconnect"}
 
 # stdout
-{"type": "connected", "peer": "0x0-293-4471-0038"}
+{"type": "connected", "peer": "0x0-293-4471-0038", "device": "1422-52a9"}
 {"type": "sent", "content": "deploy to prod? (yes/no)", "timestamp": 1767225600000}
-{"type": "message", "from": "0x0-293-4471-0038", "content": "yes", "timestamp": 1767225660000}
+{"type": "message", "from": "0x0-293-4471-0038", "device": "1422-52a9", "content": "yes", "timestamp": 1767225660000}
 {"type": "pong", "timestamp": 1767225700000}
 {"type": "disconnected", "peer": "0x0-293-4471-0038"}
 {"type": "error", "code": "PEER_OFFLINE", "message": "not connected"}
 {"type": "error", "code": "NO_UDP", "message": "No reply over UDP since start. ..."}
 ```
 
-`message`, `file` and `connected` carry `claimed_name` when the other side set a name (`c0x0 name`); nothing checks it. Messages that were queued for this address go out when it connects, each as `{"type": "sent", ..., "queued": true}`.
+`message`, `file` and `connected` carry `claimed_name` when the other side set a name (`c0x0 name`); nothing checks it, and `device` is their device's code. `sent` means their side confirmed it (or it went to an older 0x0 that sends no receipts). Every message goes through the queue until then: one not confirmed when the connection closes, or when stdin ends (the pipe waits up to 5 s for receipts first), is told as `{"type": "queued", "content": "...", ...}`, stays queued, and goes again on the next connection (or later from `c0x0 send`). Messages that were queued for this address before go out when it connects, each as `{"type": "sent", ..., "queued": true}`.
+
+Other `error` codes: `INVALID_JSON` (a line that is not JSON), `UNKNOWN_CMD` (not an object with a known `type`), `INVALID_MESSAGE` (`content` is not text, is blank, or is longer than 65536 characters, or on your own public PIN there is no `to`; nothing is sent), `NOT_LET_IN` (their side closed the connection at once: their device may not have let yours in), `PEER_CHANGED` (another device than the known one answered; the pipe ends), `INVALID_ADDRESS` (also for a link or number without a PIN), `RECEIVER_RUNNING` (see below) and `NOT_INITIALIZED` (the pipe ends). The pipe goes on after the others. Lines end at `\n` only, and stdout has nothing but these JSON lines.
+
+On your own PIN (`c0x0 pipe <your number> <your pin>`) `peer` and `from` are the other side's device code. A device other than the one the PIN belongs to is turned away and told once as `{"type": "peer_waiting", "device": "...", ...}`; the pipe goes on waiting, as `listen` does. On your own public PIN everyone who writes is someone else, so a reply says whom it is for: `{"type": "message", "to": "<device>", "content": "..."}`, with the `from` of their message (and it approves them, as `c0x0 approve` does); `sent` then carries `to`. A pipe (or `c0x0 chat`) on your own PIN is the receiver for this home while it runs, as `listen` is: it is refused with `RECEIVER_RUNNING` while a `listen`, `mcp` or `web` of the same home receives on that PIN (talk through that one, or stop it first), and a `listen`, `mcp` or `web` started meanwhile is refused. A pipe (or `chat`) to someone else's address is refused with `RECEIVER_RUNNING` too while a `listen` without `--pin`, `mcp` or `web` of the same home runs: that one waits for your contacts, so send through it (`c0x0 send` works while it runs), or stop it first.
 
 ```python
 import subprocess, json
 
 proc = subprocess.Popen(
-    ["c0x0", "pipe", "0x0-293-4471-0038", "a3f9"],
+    ["c0x0", "pipe", "0x0-293-4471-0038", "7f3a9c2e5b1d8460"],
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
 )
-proc.stdin.write(json.dumps({"type": "message", "content": "done"}).encode() + b"
-")
+proc.stdin.write(json.dumps({"type": "message", "content": "done"}).encode() + b"\n")
 proc.stdin.flush()
 for line in proc.stdout:
     event = json.loads(line)
@@ -197,7 +203,9 @@ for line in proc.stdout:
 
 ### keep `listen` running
 
-`c0x0 listen` receives on your active PINs and from everyone you wrote to or added in the last 30 days. While it is stopped, nothing reaches you: their app keeps the messages and sends them the next time `listen` runs, so a restart loses nothing. Keep it running, and start it again when it stops.
+`c0x0 listen` receives on your active PINs and from everyone you wrote to or added in the last 30 days. While it is stopped, nothing reaches you: their app keeps the messages and sends them the next time `listen` runs, so a restart loses nothing. Keep it running, and start it again when it stops. Answers from people you wrote to show up in its output as they come; afterwards `inbox` lists that conversation under `// contacts` and `c0x0 read <address>` shows it.
+
+It looks for the people you wrote to at least every 30 seconds (it only looks on their address, it never answers there for them), so what they send arrives within about 30 seconds of their app being open. PINs you make or rotate and contacts you add while it runs are picked up within 30 seconds too. Messages that `c0x0 send` or `c0x0 approve` queued go out on the connections it holds.
 
 ```bash
 c0x0 listen                                 # one line per message
@@ -205,23 +213,74 @@ c0x0 listen --json                          # one JSON object per message on std
 c0x0 listen --exec 'notify-me'              # also run a command for each message
 ```
 
-`--exec "<command>"` runs the command through the shell once per message, one at a time, with the message as JSON on its stdin and `ZX0_EVENT=message` in its environment. The message is never put in the command line, so nothing in it changes what runs. A command still running after 60 s is stopped. The JSON (also what `--json` prints):
+`--exec "<command>"` runs the command through the shell once per message, one at a time, with the message as JSON on its stdin and `ZX0_EVENT=message` in its environment. The message is never put in the command line, so nothing in it changes what runs. A command still running after 60 s is stopped, with everything it started.
+
+It runs for every message this home receives, also those `send`, `queue --send`, `chat` or `pipe` received while no `listen --exec` ran, and one whose command was cut short because `listen` was killed: each is kept in `exec-pending.jsonl` in the home until its command finished (or was stopped after 60 s), and runs when `listen --exec` starts (`// --exec: N message(s) received while it did not run`) or within 30 s while it runs, without being printed again. With `--pin`, only those of that PIN. A `listen` without `--exec`, `c0x0 mcp` and `c0x0 web` keep none: they hand messages on themselves. Kept for 7 days and at most 1000 (the oldest go first), whether or not `--exec` ever runs; not kept with `ZX0_HISTORY=off`. A command that was running when `listen` was killed runs again for that message, so make it idempotent: the JSON has an `id` (the message's own when it has one, the same each time).
+
+The JSON (also what `--json` prints):
 
 ```json
-{"type": "message", "via": "contact", "from": "0x0-293-4471-0038/a3f9", "contact_label": "", "claimed_name": "Eiji", "device": "1422-52a9", "content": "yes", "received_at": "2026-12-19T09:30:00.000Z"}
+{"id": "5b0f8c1e-…", "type": "message", "via": "contact", "from": "0x0-293-4471-0038/7f3a9c2e5b1d8460", "contact_label": "", "claimed_name": "Eiji", "device": "1422-52a9", "content": "yes", "received_at": "2026-12-19T09:30:00.000Z"}
 ```
 
-`via` is `contact` (someone you wrote to; `from` is their address), `pin` or `public_pin` (someone who wrote to one of your PINs; `pin` and `pin_label` say which). `claimed_name` is the name they gave themselves, unchecked; `device` is their device's code. A file has `filename` and `mime_type` instead of `content`.
+`via` is `contact` (someone you wrote to; `from` is their address, which `c0x0 send "<from>" "text"` takes as it is), `pin` or `public_pin` (someone who wrote to one of your PINs; `pin` and `pin_label` say which). `claimed_name` is the name they gave themselves, unchecked; `device` is their device's code. On a public PIN, `key` is the requester's key as `c0x0 approve` takes it (`approve` takes the `device` code too). A file sent to one of your PINs has `filename` and `mime_type` instead of `content`; files from people you wrote to are not handed on yet.
 
 Examples for `--exec`: `curl -s -X POST -H 'content-type: application/json' --data-binary @- https://example.com/hook`, or `jq -r .content >> ~/inbox.txt`.
 
-To keep it running:
+To keep it running, use absolute paths: launchd and systemd do not read your shell's PATH, so a `node` or `npx` from nvm or Homebrew is not found there. Install a fixed version once (`npm install -g @0x0contact/c0x0@1.9.4`), then look up the two paths the examples below use: `command -v node` (here `/opt/homebrew/bin/node`) and `echo "$(npm root -g)/@0x0contact/c0x0/bin/c0x0.js"` (here `/opt/homebrew/lib/node_modules/@0x0contact/c0x0/bin/c0x0.js`). Add `--home <dir>` after `c0x0.js` if you use one.
 
-- **macOS (launchd)**: a `~/Library/LaunchAgents/contact.0x0.listen.plist` with `ProgramArguments` `npx -y @0x0contact/c0x0@1.9.3 listen --json`, `KeepAlive` true, and `StandardOutPath` / `StandardErrorPath` for the logs; then `launchctl load` it.
-- **Linux (systemd, per user)**: `~/.config/systemd/user/0x0-listen.service` with `ExecStart=npx -y @0x0contact/c0x0@1.9.3 listen --json` and `Restart=always`; `systemctl --user enable --now 0x0-listen`. Logs: `journalctl --user -u 0x0-listen`.
-- **A sandbox that is rebuilt between tasks**: start it again from a check that runs on a schedule, for example every few minutes: `pgrep -f "c0x0.*listen" >/dev/null || (nohup npx -y @0x0contact/c0x0@1.9.3 listen --json >> ~/.0x0-listen.log 2>&1 &)`. Keep `~/.0x0` (or `--home`) on storage that survives the rebuild: it holds your number and contacts.
+- **macOS (launchd)**: save as `~/Library/LaunchAgents/contact.0x0.listen.plist`, then `launchctl load ~/Library/LaunchAgents/contact.0x0.listen.plist`. Messages go to the `.log` file, the `//` lines to the `.err` file. `PATH` must name node's directory too (launchd's own is `/usr/bin:/bin:/usr/sbin:/sbin`, where `#!/usr/bin/env node` and your `--exec` commands find nothing), and `ExitTimeOut` gives `listen` the 60 s it may need on stop for `--exec` (launchd's default, 20 s, cuts it).
 
-Only one `listen` per home at a time.
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0"><dict>
+    <key>Label</key><string>contact.0x0.listen</string>
+    <key>ProgramArguments</key><array>
+      <string>/opt/homebrew/bin/node</string>
+      <string>/opt/homebrew/lib/node_modules/@0x0contact/c0x0/bin/c0x0.js</string>
+      <string>listen</string><string>--json</string>
+    </array>
+    <key>EnvironmentVariables</key><dict>
+      <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>KeepAlive</key><true/>
+    <key>ExitTimeOut</key><integer>70</integer>
+    <key>StandardOutPath</key><string>/Users/you/.0x0-listen.log</string>
+    <key>StandardErrorPath</key><string>/Users/you/.0x0-listen.err</string>
+  </dict></plist>
+  ```
+
+- **Linux (systemd, per user)**: save as `~/.config/systemd/user/0x0-listen.service`, then `systemctl --user enable --now 0x0-listen`. Logs: `journalctl --user -u 0x0-listen`. A user service stops when you log out unless you run `loginctl enable-linger` once. `RestartSec=30` matters: with nothing to wait for, `listen` exits 0 at once, and systemd's default (100 ms, at most 5 starts in 10 s) gives up for good, so a PIN made later is never listened on.
+
+  ```ini
+  [Unit]
+  Description=0x0 listen
+
+  [Service]
+  ExecStart=/usr/local/bin/node /usr/local/lib/node_modules/@0x0contact/c0x0/bin/c0x0.js listen --json
+  Restart=always
+  RestartSec=30
+
+  [Install]
+  WantedBy=default.target
+  ```
+
+- **A sandbox that is rebuilt between tasks**: run a check on a schedule, for example every few minutes, that starts `listen` when none runs. Use exactly the pattern `"[c]0x0 listen"`: it finds a running `listen` (`… c0x0 listen --json`) but neither `pgrep` itself nor the shell the scheduler runs this line in (on Linux, `pgrep` also looks at the processes that started it, and the line holds `c0x0@1.9.4 listen`, which a pattern like `c0x0.*listen` would find).
+
+  ```sh
+  pgrep -f "[c]0x0 listen" >/dev/null || (nohup npx -y @0x0contact/c0x0@1.9.4 listen --json >> "$HOME/.0x0-listen.log" 2>> "$HOME/.0x0-listen.err" &)
+  ```
+
+  Keep `~/.0x0` (or `--home`) on storage that survives the rebuild: it holds your number and contacts.
+
+Only one receiver per home at a time: `listen`, `c0x0 mcp`, `c0x0 web` and a `pipe` / `chat` on one of your own PINs take the same lock (`receiver.lock`), and a second one on the same home stops at once, exit 1, with a `// another c0x0 … already receives for this home (pid N). stop it first` line that names the one running. That holds for `listen --pin X` next to `listen --pin Y` too: for a different `--exec` per PIN, give each its own `--home`. Starting one too many is harmless. One that crashed, one from before the machine restarted and one from another machine (a rebuilt container) do not count.
+
+The lock records which PINs the receiver is on: all of them for `listen`, `c0x0 web` and `c0x0 mcp` (public PINs left out with `mcp --safe`), only that one for `listen --pin <pin>` and for a `pipe` / `chat` on your own PIN. `c0x0 approve` on a PIN the receiver is on leaves the sending to it; on another PIN it connects itself. A `pipe` or `chat` on one of your PINs that a receiver is on is refused (`RECEIVER_RUNNING` in `pipe`): talk through that one, or stop it first. So is a `pipe` or `chat` to someone else's address while `listen` (without `--pin`), `c0x0 mcp` or `c0x0 web` runs, since those wait for your contacts: `// another c0x0 … already waits for this contact for this home (pid N): send through it (c0x0 send works while it runs), or stop it first`.
+
+`listen` also exits 1 when this home has no number yet (`c0x0 init`) and when `--pin` names no active PIN. With no active PIN and nobody written to in the last 30 days, it says so and exits 0 at once: make a PIN first, and let a service manager wait before it starts it again (`RestartSec=30` above).
+
+It stops on ctrl+c, SIGTERM (what launchd and systemd send) and SIGHUP (a closed terminal or ssh session); `c0x0 web` stops on the same three. It takes no more messages then, but a message already received was confirmed to the sender, who will not send it again, so the `--exec` runs still to come for such messages happen first, for up to 60 s in all; a second signal leaves them for the next start (so does SIGKILL: see `exec-pending.jsonl` above). When the reader of its stdout goes away, `listen` ends quietly (exit 0); what arrives after that stays with the sender until `listen` runs again.
 
 Patterns: human → agent (give an always-on agent a PIN), agent → human (notifications, yes/no approvals), agent → agent (share a PIN for one task, then rotate it). A ready-made agent skill ships in the package as `SKILL.md` and is published at https://0x0.contact/skill.md.
 
@@ -234,14 +293,14 @@ Patterns: human → agent (give an always-on agent a PIN), agent → human (noti
 c0x0 init
 
 # --- share your number + PIN with someone ---
-c0x0 pin new --label "for sale"   # creates e.g. "a3f9"
+c0x0 pin new --label "for sale"   # creates a 16-character PIN, e.g. 7f3a9c2e5b1d8460
 c0x0 whoami                       # shows your number to share
 
 # --- or connect to someone who shared their number + PIN ---
-c0x0 chat 0x0-293-4471-0038 a3f9
+c0x0 chat 0x0-293-4471-0038 7f3a9c2e5b1d8460
 
 # done — revoke your PIN when finished
-c0x0 pin revoke a3f9
+c0x0 pin revoke 7f3a9c2e5b1d8460
 ```
 
 ---
@@ -255,7 +314,11 @@ c0x0 init          # generate your number
 c0x0 whoami        # show your number
 c0x0 renew         # new number; revokes all PINs (asks first; --yes to skip)
 c0x0 name "<name>" # the name people you talk to see (--clear to remove)
+c0x0 backup        # your number as 12 words (the number only: not PINs, contacts or history)
+c0x0 restore <12 words or number>   # set that number here (--force to replace another)
 ```
+
+`--home <dir>` (or `ZX0_HOME`) keeps everything in `<dir>` instead of `~/.0x0`; a leading `~` is your home directory. If a file there is damaged, commands stop with one line naming it and change nothing; for `identity.json`, `c0x0 restore <your number> --force` sets the number again. Commands that connect (`send`, `listen`, `chat`, `pipe`, `approve`, `queue --send`, `mcp`, `web`) check `peer-secret.json` (this device's key) and `trust.json` (the device each chat is tied to) before anything else: if one is damaged they exit 1 with a line saying to put back a good copy. Neither is replaced on its own, since a new key makes you a new device to everyone you talk to.
 
 A new number (`renew`, or `init` in a new data directory) is a new identity: people who had your old address keep it as a separate contact, and nothing links the two. Give them your new address and ask them to remove the old contact (`c0x0 contact remove <id>`; in the app, remove it in the chat's details). The same name on both does not prove anything: names are chosen freely.
 
@@ -267,47 +330,80 @@ c0x0 migrate identity --apply --json  # create the additive local sidecar
 c0x0 migrate preflight --json         # read-only legacy data inventory
 ```
 
-These migration tools are local and do not publish an ID, create an account, or change P2P routing. The preflight command reports aggregate counts and blocking categories only; it has no apply mode.
+These migration tools are local and do not publish an ID, create an account, or change P2P routing. The preflight command reports aggregate counts and blocking categories only; it has no apply mode. It exits 1 when the status is `blocked` (0 otherwise), so a script can stop there.
 
 ### PIN management
 
 ```bash
 c0x0 pin new                          # create a PIN
 c0x0 pin new --label "label"          # with label
-c0x0 pin new --expires 24h            # expires in 24h (also: 1w)
+c0x0 pin new --expires 24h            # expires in 24h (1h up to 52w, e.g. 7d, 2w; anything else, 53w too, is refused)
+c0x0 pin new --once                   # expires after the first message
 c0x0 pin new --public                 # create a public PIN (for requests)
-c0x0 pin list                         # list all PINs
-c0x0 pin rotate <pin>                 # change PIN value
+c0x0 pin list                         # list your active PINs
+c0x0 pin info <pin>                   # details of one PIN
+c0x0 pin rotate <pin>                 # change PIN value (its chat starts over; the old one: c0x0 read <old pin>)
 c0x0 pin revoke <pin>                 # permanently revoke
 ```
+
+A label (`--label`, `setup --label`, `contact label`) is one line of up to 100 characters without control characters; anything else is refused with one line, exit 1. `pin info`, `pin rotate` and `pin revoke` take a PIN as an address does (upper case is fine). `--once` together with `--expires` is refused: give one of them.
+
+`pin new` and `pin info` show times as local `YYYY-MM-DD HH:MM` (for example `2026-12-20 14:05`), the same in every locale.
 
 ### messaging
 
 ```bash
 c0x0 chat <address>                   # interactive chat (or: chat <number> <pin>)
 c0x0 send <address> "message"         # send once and exit (or: send <number> <pin> "message")
-c0x0 inbox                            # view all inboxes
-c0x0 read <pin>                       # read messages for a PIN
-c0x0 listen                           # wait for incoming messages
+c0x0 inbox                            # your PINs and your conversations with contacts (--json)
+c0x0 read <pin>                       # read messages for a PIN (also an old, rotated or revoked one)
+c0x0 read <address>                   # your conversation with an address you wrote to (or: read <number> <pin>, read <contact id>)
+c0x0 listen                           # wait for incoming messages (-p <pin> for one PIN only; --json, --exec)
 c0x0 queue                            # show offline message queue
 c0x0 queue --send                     # try to send what is queued now
+c0x0 queue --remove <id>              # take one queued message back (the id `queue` shows)
+c0x0 queue --clear                    # take all queued messages back (--send, --remove and --clear go one at a time)
 c0x0 doctor                           # check that this network lets 0x0 connect
 ```
 
-Queued messages go out the next time 0x0 reaches that contact: with `c0x0 send` or `c0x0 chat` to the same address, `c0x0 queue --send`, or while `c0x0 mcp` or `0x0 web` runs. Nothing sends them while no 0x0 is running.
+`inbox` lists your own PINs, then under `// contacts` the conversations with addresses you wrote to (their answers are there, not on a PIN of yours): `c0x0 read <address>` shows one, and `c0x0 listen` prints them as they come. `inbox --json` is one array: the PINs first, then one item per such conversation, `{"type": "contact", "contact": "<id>", "address": "<number>/<pin>", "label": "", "messageCount": 3, "latest": {...}}` (no `pin`).
+
+While `send` or `queue --send` is connected to someone, what they send you (often what they had queued for you) is printed above the progress line, one line per message as `listen` prints it. It is stored then, so a later `listen` does not show it again: `c0x0 read <address>` does (in time order). A later `listen --exec` still runs its command for it. In `read --json`, `from` is only the sender's number; `address` (in a conversation with an address you wrote to) is that address as `send` takes it, what `listen --json` calls `from`.
+
+Text from other people (messages, names, file names) is shown without control characters, escape sequences and the invisible characters that turn text around (bidi controls, zero-width space), so nothing in it can recolor, retitle or rewrite your terminal. Each further line of a message starts with `  │ `, so a line break cannot pass for a new line from someone else. What is stored, and `--json` output, keep it as it was sent.
+
+Queued messages go out the next time 0x0 reaches that contact: with `c0x0 send` or `c0x0 chat` to the same address, `c0x0 queue --send`, or while `c0x0 listen`, `c0x0 mcp` or `c0x0 web` runs. Nothing sends them while no 0x0 is running. `c0x0 contact remove` also drops what is queued to that contact.
+
+An address can be typed as the apps take it: full-width characters, spaces around it, an upper-case PIN or `0X0` are all fine. A message that starts with `-` goes after `--`: `c0x0 send <address> -- "-1 from me"`.
+
+`c0x0 send` exits with:
+
+| code | meaning |
+|------|---------|
+| 0 | `[sent]`: they have it (or it was written to them and stays queued until they confirm). Also 0 when it was queued because nobody answered (`queued for delivery` in the output) |
+| 1 | not sent and not queued: not an address, your own address, an empty (or blank) message, one longer than 65536 (counted as JavaScript counts: most emoji are 2), not initialized, or another device answered instead of theirs |
+| 130, 143, 129 | stopped with Ctrl+C, SIGTERM or SIGHUP: it stays queued and goes later unless you take it back (`c0x0 queue --remove <id>`, the id is in the output) |
+
+To tell delivered from queued in a script, look for `[sent]` in the output. `c0x0 queue --send` exits 0 and says how many went and, for each address still waiting, why (nobody answered, no confirmation yet, or another device answered).
+
+The other commands exit 0 when they did what was asked and 1 when they did not: a usage error, a PIN, contact or request not found, not initialized, a damaged file, or another receiver already running (`listen`, `mcp`, `web`). `doctor` exits 1 when this network does not let 0x0 connect. `approve` exits 0 when the reply is sent or queued. A command stopped with ctrl+c while it waits exits 130.
 
 `ZX0_DEBUG=on` prints one line per device that connects (on stderr): whether it came directly or over public relays, whether it proved the PIN, and whether it was let in or waits for your decision. It shows short hashes only, never numbers or PINs.
 
 ### requests (public PIN)
 
 Share a public PIN openly — anyone can message you without knowing your number.
-First reply creates a dedicated private channel automatically.
+Each person who writes is a chat of their own on that PIN; nobody sees anyone else. Replying approves them, and they stay on the public PIN: revoking or rotating it ends all its chats.
 
 ```bash
 c0x0 pin new --public --label "open"  # create a public PIN to share
-c0x0 requests                         # list incoming requests
-c0x0 approve <shortKey> "message"     # reply and convert to private chat
+c0x0 requests                         # who wrote to your public PINs, and whom you replied to
+c0x0 approve <shortKey> "message"     # reply (and approve them); the device code (b230-5ef6) works too
 ```
+
+A reply waits until they are connected: `approve` waits 30 seconds, then the reply stays queued (72 hours) and a running `c0x0 listen` sends it when they connect.
+
+Someone you removed (deny in `c0x0 web`, or `set_consent` `denied` from an agent) shows as `removed` in `requests` and stays removed: `approve` does not reply to them (`// not sent: <key>… was removed`, exit 1).
 
 ### contacts
 
@@ -328,13 +424,13 @@ c0x0 qr <pin>    # show QR code in terminal (scan to connect)
 ### web UI
 
 ```bash
-c0x0 web              # open browser UI at localhost:3000
+c0x0 web              # open browser UI at 127.0.0.1:3000 (the next free port if that one is taken)
 c0x0 web --port 8080
 c0x0 web --lan        # also reachable from other devices on your network (trusted networks only)
 c0x0 web --no-open
 ```
 
-Starts a local web server with a chat interface. Open the full URL printed by the command; its `#session=` fragment authenticates the WebSocket and is removed from the address bar after loading. `--lan` accepts only that session plus an exact local-network origin, so do not reuse a token-free bookmark. Anyone on the same network who gets the session link can read and send your messages, so use `--lan` only on a network you trust (not public or shared Wi-Fi).
+Starts a local web server with a chat interface. It receives on every PIN while it runs, so it takes the receiver lock like `listen` (one per home, [above](#keep-listen-running)). Ctrl+C, SIGTERM and SIGHUP (a closed terminal) stop it cleanly. Open the full URL printed by the command; its `#session=` fragment authenticates the WebSocket and is removed from the address bar after loading. `--lan` accepts only that session plus an exact local-network origin, so do not reuse a token-free bookmark. Anyone on the same network who gets the session link can read and send your messages, so use `--lan` only on a network you trust (not public or shared Wi-Fi).
 
 ---
 
@@ -342,7 +438,7 @@ Starts a local web server with a chat interface. Open the full URL printed by th
 
 ```
 your number:  0x0-816-8172-8198   (generated locally, never sent anywhere)
-your PIN:     a3f9                (you create and revoke it)
+your PIN:     7f3a9c2e5b1d8460    (you create and revoke it)
 
 connection:   sha256("0x0:{number}:{pin}:0x0-v1-2026") → Hyperswarm topic
 transport:    Hyperswarm (DHT-based P2P, Noise protocol)
@@ -356,12 +452,12 @@ No accounts. No servers. No registration. Messages route peer-to-peer via [Hyper
 ## address format
 
 ```
-https://0x0.contact/a#0x0-816-8172-8198/a3f9
+https://0x0.contact/a#0x0-816-8172-8198/7f3a9c2e5b1d8460
 ```
 
 Share as a link, QR code, or copy-paste. The other person adds it as a contact and connects directly. The number and PIN ride in the URL fragment (after `#`), which browsers never send to a server; opening the link shows the address and opens the 0x0 app where it is installed.
 
-The older form `0x0://0x0-816-8172-8198/a3f9` is still accepted everywhere an address is expected (CLI arguments, MCP `to`, the web UI). MCP results and `setup --json` also return it as `legacy_address`, for 0x0 clients released before the link form.
+The older form `0x0://0x0-816-8172-8198/7f3a9c2e5b1d8460` is still accepted everywhere an address is expected (CLI arguments, MCP `to`, the web UI). MCP results and `setup --json` also return it as `legacy_address`, for 0x0 clients released before the link form.
 
 ---
 
@@ -372,15 +468,41 @@ Everything lives in `~/.0x0/`:
 ```
 ~/.0x0/
 ├── identity.json       # your number
+├── peer-secret.json    # this device's keys
 ├── pins.json           # your PINs
 ├── contacts.json       # saved contacts
 ├── queue.jsonl         # offline message queue (TTL: 72h)
 ├── trust.json          # the device each chat is tied to
+├── profile.json        # your name (c0x0 name)
+├── peer-names.json     # the names others gave themselves
+├── mcp-token.json      # the password in the connector URL (c0x0 mcp --http)
+├── relay-token.json    # the password in the relay address (c0x0 relay)
+├── receiver.lock       # which listen, mcp, web, or pipe / chat on your own PIN receives for this home, and on which PINs (while one runs)
+├── identity-anchor.json, human-identity.json   # local identity records (c0x0 migrate identity)
+├── history-migration.json   # notes that old message history was moved
 ├── messages/           # message history of your PINs
 └── contact-messages/   # message history of your contacts
 ```
 
+Other small files hold state of their own: `push-caps.json` and `push-woken.json` (how to wake their phones, and when that was done), `seen-legacy.json` (messages from older apps already taken).
+
 Delete `~/.0x0/` to erase all traces.
+
+---
+
+## environment
+
+| variable | what it does |
+|----------|--------------|
+| `ZX0_HOME` | data directory instead of `~/.0x0` (same as `--home`) |
+| `ZX0_RELAY` | `wss://<host>#<password>`: reach the network through your own relay ([above](#your-own-relay-networks-without-udp)) |
+| `ZX0_PUBLIC_RELAYS` | `on` (also `1`, `yes`, `true`) or a list of up to 8 `wss://` URLs: also use public relays ([above](#public-relays-last-resort)). `off`, `0`, `no`, `false` or unset: never |
+| `ZX0_WEB_CHAT` | `off`: nobody can reach you from the web chat page. `on`: allowed in Agent Safe Mode too |
+| `ZX0_PUSH` | `on`: while a message to someone waits, ask the notification relay (a preview) to wake their phone, if their app allows it. Off unless set |
+| `ZX0_PUSH_RELAY` | another notification relay for `ZX0_PUSH` (an `https://` URL) |
+| `ZX0_SIGNAL_URL` | another service that introduces web chat browsers (a `wss://` URL; default `wss://signal.0x0.contact`) |
+| `ZX0_HISTORY` | `off`: no message history is written or read (Agent Safe Mode sets it) |
+| `ZX0_DEBUG` | `on` (also `1`, `true`): one line per device that connects, on stderr |
 
 ---
 

@@ -66,6 +66,7 @@ function printPreflightReport(report, json) {
   console.log(`messages: ${report.messageRecords}`)
   console.log(`queue: ${report.queueRecords}`)
   console.log(`blocking: ${report.blockingIssues.length ? report.blockingIssues.join(',') : 'none'}`)
+  if (report.blockingIssues.includes('identity-unbound')) console.log('// to bind it, run: c0x0 migrate identity --apply')
 }
 
 export function cmdMigratePreflight({ json = false } = {}) {

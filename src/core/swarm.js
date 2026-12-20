@@ -58,10 +58,10 @@ class BothSwarm extends EventEmitter {
     return session
   }
 
-  async destroy() {
+  async destroy(options) {
     if (this.destroyed) return
     this.destroyed = true
-    await Promise.allSettled(this.parts.map(part => part.destroy()))
+    await Promise.allSettled(this.parts.map(part => part.destroy(options)))
   }
 }
 
@@ -105,6 +105,34 @@ export function keepLooking(session, server, wanted) {
     again(Math.min(i + 1, LOOK_AGAIN_MS.length - 1))
   }, LOOK_AGAIN_MS[i]).unref()
   again(0)
+}
+
+// Every process of this home announces one of my PINs with the same key (derived from the device
+// secret and the topic), so one that leaves takes the address away from all of them: the DHT forgets
+// that key on the topic, and the nodes that relay to it forget its server. Hyperswarm announces the
+// topic again only after 10 minutes, the server after about 5. So a receiver (listen, mcp, web)
+// announces both again this often, whatever ran next to it and in which order.
+export const ANNOUNCE_AGAIN_MS = Number(process.env.ZX0_TEST_ANNOUNCE_MS) || 30_000
+export function keepAnnounced(swarm, session) {
+  const timer = setInterval(() => {
+    if (swarm.destroyed || session.destroyed) return clearInterval(timer)
+    for (const part of swarm.parts ?? [swarm]) {
+      try { part.server?.refresh?.() } catch {}
+    }
+    Promise.resolve(session.refresh({ client: true, server: true })).catch(() => {})
+  }, ANNOUNCE_AGAIN_MS)
+  timer.unref?.()
+  return session
+}
+
+// How a short-lived command leaves one of my own PINs (approve, a pipe or chat there): when a
+// receiver of this home is on that PIN by then (`servedElsewhere()`), the topic is left announced
+// for it (Hyperswarm's destroy({ force }) does not unannounce it). Its server still says goodbye
+// to the nodes that relay to it: the receiver's keepAnnounced puts that back.
+export function leaveOwn(swarm, servedElsewhere) {
+  let force = false
+  try { force = !!servedElsewhere() } catch {}
+  return Promise.resolve(swarm.destroy(force ? { force: true } : undefined)).catch(() => {})
 }
 
 // A swarm with a throwaway key that joins nothing, to see whether the network answers (doctor).

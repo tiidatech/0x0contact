@@ -9,7 +9,7 @@ export async function cmdInit() {
     console.log(chalk.gray('// already initialized'))
     console.log()
     console.log(chalk.gray('your number  ') + chalk.white(identity.number))
-    console.log(chalk.gray('// run: 0x0 pin list  to see your pins'))
+    console.log(chalk.gray('// run: c0x0 pin list  to see your pins'))
     return
   }
 
@@ -22,5 +22,5 @@ export async function cmdInit() {
   console.log(chalk.gray('your pin     ') + chalk.hex('#aaaaaa')(pinValue))
   console.log()
   console.log(chalk.gray('// share your number and a pin with someone to start chatting'))
-  console.log(chalk.gray('// example: 0x0 chat <their-number> <pin>'))
+  console.log(chalk.gray('// example: c0x0 chat <their-number> <pin>'))
 }

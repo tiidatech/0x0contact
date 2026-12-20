@@ -62,7 +62,11 @@ interface State {
   newPinCustomNum: string
   newPinCustomUnit: 'h' | 'd' | 'w'
   newPinIsLobby: boolean
+  stopped: boolean                // c0x0 web stopped, or this link no longer opens it
 }
+
+// The longest message that is sent (as the CLI accepts it).
+const MAX_MESSAGE_LENGTH = 65536
 
 const state: State = {
   number: '',
@@ -82,7 +86,8 @@ const state: State = {
   newPinExpiry: 'none',
   newPinCustomNum: '6',
   newPinCustomUnit: 'h',
-  newPinIsLobby: false
+  newPinIsLobby: false,
+  stopped: false
 }
 
 function randomPin() {
@@ -109,6 +114,7 @@ function buildApp() {
         </button>
       </div>
     </div>
+    ${state.stopped ? '<div class="stopped-note">// closed. to go on, open the link that c0x0 web prints when it starts</div>' : ''}
     <div class="main-area ${state.screen !== 'welcome' ? 'panel-open' : ''}">
       ${buildSidebar()}
       <div class="panel ${state.screen !== 'welcome' ? 'active' : ''}">
@@ -302,6 +308,7 @@ function buildChat() {
       <div class="messages-area" id="messages-area">
         ${msgs.length ? msgs.map(m => buildMessage(m)).join('') : buildEmptyChat(pin)}
       </div>
+      <div class="input-note" id="input-note"></div>
       <div class="chat-input-area">
         <textarea
           class="chat-input"
@@ -351,7 +358,7 @@ function statusText(status: State['peerStatus'][string], kind: 'pin' | 'contact'
 
 function buildMessage(msg: Message) {
   const cls = msg.isMine ? 'mine' : 'theirs'
-  const time = new Date(msg.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+  const time = msg.timestamp ? new Date(msg.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : ''
 
   let statusHtml = ''
   if (msg.isMine) {
@@ -364,7 +371,7 @@ function buildMessage(msg: Message) {
 
   return `
     <div class="msg ${cls}" data-local-id="${msg.localId || ''}">
-      <div class="msg-bubble">${escapeHtml(msg.content)}</div>
+      <div class="msg-bubble">${escapeHtml(msg.content || '')}</div>
       <div class="msg-time">${time}${statusHtml}</div>
     </div>
   `
@@ -400,7 +407,7 @@ function buildNewPin() {
         </div>
         ${isCustom ? `
         <div class="expiry-custom">
-          <input class="expiry-custom-num" id="expiry-custom-num" type="number" min="1" max="999"
+          <input class="expiry-custom-num" id="expiry-custom-num" type="number" min="1" max="${EXPIRY_MAX[state.newPinCustomUnit]}"
             value="${state.newPinCustomNum}">
           <select class="expiry-custom-unit" id="expiry-custom-unit">
             <option value="h" ${state.newPinCustomUnit === 'h' ? 'selected' : ''}>hours</option>
@@ -537,15 +544,13 @@ function buildRequestChat() {
           <div class="chat-name">${escapeHtml(shortKey)}…</div>
           <div class="chat-pin-label">// request · pin: ${escapeHtml(pin.value)}</div>
         </div>
+        ${pubKeyHex.length === 64 ? `<button class="pill-btn" id="btn-request-deny" data-key="${escapeHtml(pubKeyHex)}">// deny</button>` : ''}
         <button class="chat-menu-btn" id="requests-chat-back" aria-label="back">✕</button>
       </div>
       <div class="messages-area" id="messages-area">
-        ${msgs.map(m => `
-          <div class="msg ${m.isMine ? 'mine' : 'theirs'}">
-            <div class="msg-bubble">${escapeHtml(m.content || '')}</div>
-          </div>
-        `).join('')}
+        ${msgs.map(m => buildMessage(m)).join('')}
       </div>
+      <div class="input-note" id="input-note"></div>
       <div class="chat-input-area">
         <textarea class="chat-input" id="request-chat-input" placeholder="reply to approve..." rows="1"></textarea>
         <button class="send-btn" id="request-send-btn" aria-label="send message">▶</button>
@@ -722,24 +727,25 @@ function attachEvents() {
   const sendFn = () => {
     const content = input?.value.trim()
     // Nothing goes to a peer this channel does not trust; the banner asks first.
-    if (!content || awaitingConsent()) return
+    if (!content || awaitingConsent() || tooLong(content)) return
 
+    // Shown at once as waiting, as it is in the outbox; marked delivered when it gets there.
+    const localId = crypto.randomUUID()
+    const queued: Message = { localId, content, isMine: true, timestamp: Date.now(), status: 'queued' }
     if (state.activePin) {
       const pinId = state.activePin.id
-      const localId = crypto.randomUUID()
-
       if (!state.messages[pinId]) state.messages[pinId] = []
-      state.messages[pinId].push({ localId, content, isMine: true, timestamp: Date.now(), status: 'queued' })
-
+      state.messages[pinId].push(queued)
       ws.send('message.send', { pinId, content, localId })
-      render()
-      scrollToBottom()
     } else if (state.activeContact) {
-      ws.send('contact.message.send', { contactId: state.activeContact.id, content })
+      const contactId = state.activeContact.id
+      if (!state.contactMessages[contactId]) state.contactMessages[contactId] = []
+      state.contactMessages[contactId].push(queued)
+      ws.send('contact.message.send', { contactId, content, localId })
     }
+    render()
+    scrollToBottom()
 
-    input.value = ''
-    input.style.height = 'auto'
   }
 
   document.getElementById('btn-send')?.addEventListener('click', sendFn)
@@ -768,6 +774,7 @@ function attachEvents() {
   })
   document.getElementById('expiry-custom-unit')?.addEventListener('change', e => {
     state.newPinCustomUnit = (e.target as HTMLSelectElement).value as 'h' | 'd' | 'w'
+    render()
   })
   document.getElementById('type-direct')?.addEventListener('click', () => {
     state.newPinIsLobby = false; render()
@@ -789,7 +796,7 @@ function attachEvents() {
     const num = (document.getElementById('expiry-custom-num') as HTMLInputElement)?.value || state.newPinCustomNum
     const unit = (document.getElementById('expiry-custom-unit') as HTMLSelectElement)?.value || state.newPinCustomUnit
     const expiry = state.newPinExpiry === 'custom'
-      ? `${num}${unit}`
+      ? customExpiry(num, unit as 'h' | 'd' | 'w')
       : state.newPinExpiry
     ws.send('pin.create', { value: state.newPinValue, label, expiry, type: state.newPinIsLobby ? 'lobby' : 'direct' })
     state.screen = 'welcome'
@@ -866,6 +873,8 @@ function attachEvents() {
       state.screen = 'requestChat'
       render()
       scrollToBottom()
+      // What was said and my replies still waiting: a page opened later has none of it yet.
+      ws.send('lobby.thread', { pinId: state.activePin.id, pubKeyHex })
     })
   })
 
@@ -892,20 +901,40 @@ function attachEvents() {
   function sendRequestMessage() {
     const input = document.getElementById('request-chat-input') as HTMLTextAreaElement | null
     const content = input?.value.trim()
-    if (!content || !state.activePin || !state.activeLobbyKey) return
+    if (!content || !state.activePin || !state.activeLobbyKey || tooLong(content)) return
     const pin = state.activePin
     const pubKeyHex = state.activeLobbyKey
     const shortKey = pubKeyHex.slice(0, 16)
-    const localId = String(Date.now())
+    const localId = crypto.randomUUID()
     const key = pin.id + ':' + shortKey
     const msgs = state.messages[key] || []
     msgs.push({ localId, content, isMine: true, timestamp: Date.now(), status: 'queued' })
     state.messages[key] = msgs
     ws.send('message.send', { pinId: pin.id, content, pubKeyHex, localId })
-    if (input) { input.value = ''; input.style.height = 'auto' }
     render()
     scrollToBottom()
   }
+
+  // Keep this requester out: what they send is dropped from now on, and the request goes away here.
+  document.getElementById('btn-request-deny')?.addEventListener('click', e => {
+    const pubKeyHex = (e.currentTarget as HTMLElement).dataset.key
+    const pin = state.activePin
+    if (!pubKeyHex || !pin) return
+    ws.send('peer.consent', { pinId: pin.id, pubKeyHex, expectedKey: pubKeyHex, consent: 'denied' })
+    state.lobbyThreads[pin.id] = (state.lobbyThreads[pin.id] || []).filter(t => t.shortKey !== pubKeyHex.slice(0, 16))
+    delete state.messages[pin.id + ':' + pubKeyHex.slice(0, 16)]
+    state.activeLobbyKey = null
+    state.screen = 'requests'
+    render()
+  })
+}
+
+// A message longer than is sent stays in the box, with a note why.
+function tooLong(content: string) {
+  if (content.length <= MAX_MESSAGE_LENGTH) return false
+  const note = document.getElementById('input-note')
+  if (note) note.textContent = `// too long: ${content.length} / ${MAX_MESSAGE_LENGTH} characters`
+  return true
 }
 
 // ===== WebSocket Events =====
@@ -914,6 +943,7 @@ ws.on('init', (msg: unknown) => {
   state.number = m.data.number
   state.inbox = m.data.inbox
   state.contacts = m.data.contacts || []
+  loadRequestLists()
   if (m.data.prefs?.theme === 'light') {
     state.theme = 'light'
     document.documentElement.classList.add('light')
@@ -925,6 +955,7 @@ ws.on('init', (msg: unknown) => {
 ws.on('inbox.list', (msg: unknown) => {
   const m = msg as { data: PinEntry[] }
   state.inbox = m.data
+  loadRequestLists()
   if (state.activePin) {
     const updated = m.data.find(p => p.id === state.activePin!.id)
     if (updated) state.activePin = updated
@@ -1004,18 +1035,25 @@ ws.on('message.sent', (msg: unknown) => {
   const shortKey = m.shortKey || m.pubKeyHex?.slice(0, 16)
   const messageKey = shortKey ? `${m.pinId}:${shortKey}` : m.pinId
 
-  if (m.localId) {
-    updateMessageStatus(messageKey, m.localId, 'delivered')
-  } else {
+  if (!(m.localId && updateMessageStatus(messageKey, m.localId, 'delivered'))) {
     if (!state.messages[messageKey]) state.messages[messageKey] = []
-    state.messages[messageKey].push(m.data)
+    state.messages[messageKey].push({ ...m.data, ...(m.localId ? { localId: m.localId } : {}) })
   }
 
   renderIfActivePin(m.pinId, true)
 })
 
-ws.on('message.queued', () => {
-  // クライアント側で既に queued 表示済み
+// Shown already in the tab that sent it; another open tab adds it here.
+ws.on('message.queued', (msg: unknown) => {
+  const m = msg as { pinId?: string; contactId?: string; shortKey?: string; localId?: string; data?: Message }
+  if (!m.data || !m.localId) return
+  const lists = m.contactId ? state.contactMessages : state.messages
+  const key = m.contactId || (m.shortKey ? `${m.pinId}:${m.shortKey}` : m.pinId)
+  if (!key) return
+  const msgs = lists[key] || (lists[key] = [])
+  if (msgs.some(x => x.localId === m.localId)) return
+  msgs.push({ ...m.data, localId: m.localId, status: 'queued' })
+  render()
 })
 
 ws.on('message.delivered', (msg: unknown) => {
@@ -1025,9 +1063,11 @@ ws.on('message.delivered', (msg: unknown) => {
 })
 
 ws.on('contact.message.sent', (msg: unknown) => {
-  const m = msg as { contactId: string; data: Message }
-  if (!state.contactMessages[m.contactId]) state.contactMessages[m.contactId] = []
-  state.contactMessages[m.contactId].push(m.data)
+  const m = msg as { contactId: string; localId?: string; data: Message }
+  const msgs = state.contactMessages[m.contactId] || (state.contactMessages[m.contactId] = [])
+  const idx = m.localId ? msgs.findIndex(x => x.localId === m.localId) : -1
+  if (idx !== -1) msgs[idx] = { ...msgs[idx], status: 'delivered' }
+  else msgs.push({ ...m.data, ...(m.localId ? { localId: m.localId } : {}) })
   renderIfActiveContact(m.contactId, true)
 })
 
@@ -1039,6 +1079,11 @@ ws.on('peer.status', (msg: unknown) => {
     if (m.peer) state.peerInfo[key] = m.peer
     else if (m.status !== 'connected') delete state.peerInfo[key]
   }
+  render()
+})
+
+ws.on('connection.stopped', () => {
+  state.stopped = true
   render()
 })
 
@@ -1055,20 +1100,32 @@ ws.on('contact.removed', (msg: unknown) => {
 })
 
 ws.on('lobby.threads', (msg: unknown) => {
-  const m = msg as { pinId: string; data: { pubKeyHex: string; latest: Message | null; count: number }[] }
-  state.lobbyThreads[m.pinId] = m.data.map(t => ({ ...t, shortKey: t.pubKeyHex.slice(0, 16) }))
-  if (state.screen === 'requests' && state.activePin?.id === m.pinId) render()
+  const m = msg as { pinId: string; data: { pubKeyHex: string; shortKey?: string; latest: Message | null; count: number }[] }
+  state.lobbyThreads[m.pinId] = m.data.map(t => ({ ...t, shortKey: t.shortKey || t.pubKeyHex.slice(0, 16) }))
+  // The requester open here was denied (in this tab or another): back to the list.
+  if (state.screen === 'requestChat' && state.activePin?.id === m.pinId && state.activeLobbyKey &&
+      !state.lobbyThreads[m.pinId].some(t => t.shortKey === state.activeLobbyKey!.slice(0, 16)) &&
+      !(state.messages[m.pinId + ':' + state.activeLobbyKey.slice(0, 16)] || []).length) {
+    state.activeLobbyKey = null
+    state.screen = 'requests'
+  }
+  render() // also the sidebar's count
 })
 
 ws.on('lobby.connected', (msg: unknown) => {
   const m = msg as { pinId: string; pubKeyHex: string }
-  const threads = state.lobbyThreads[m.pinId] || []
-  if (!threads.find(t => t.pubKeyHex === m.pubKeyHex)) {
-    threads.push({ pubKeyHex: m.pubKeyHex, shortKey: m.pubKeyHex.slice(0, 16), latest: null, count: 0 })
-    state.lobbyThreads[m.pinId] = threads
+  lobbyThread(m.pinId, m.pubKeyHex)
+  render() // サイドバーのバッジを更新
+})
+
+// One requester's thread, as the server has it (after a reload or in a later tab).
+ws.on('lobby.thread.messages', (msg: unknown) => {
+  const m = msg as { pinId: string; shortKey: string; pubKeyHex: string | null; data: Message[] }
+  state.messages[m.pinId + ':' + m.shortKey] = m.data
+  if (m.pubKeyHex) lobbyThread(m.pinId, m.pubKeyHex, false)
+  if (state.screen === 'requestChat' && state.activePin?.id === m.pinId && state.activeLobbyKey?.slice(0, 16) === m.shortKey) {
+    render(); scrollToBottom()
   }
-  if (state.screen === 'requests' && state.activePin?.id === m.pinId) render()
-  else render() // サイドバーのバッジを更新
 })
 
 ws.on('lobby.message', (msg: unknown) => {
@@ -1077,27 +1134,14 @@ ws.on('lobby.message', (msg: unknown) => {
   const msgs = state.messages[key] || []
   msgs.push({ ...m.data, id: String(Date.now()) })
   state.messages[key] = msgs
-  const threads = state.lobbyThreads[m.pinId] || []
-  const t = threads.find(t => t.pubKeyHex === m.pubKeyHex)
-  if (t) { t.latest = m.data; t.count++ }
-  if (state.screen === 'requestChat' && state.activePin?.id === m.pinId && state.activeLobbyKey === m.pubKeyHex) {
+  const t = lobbyThread(m.pinId, m.pubKeyHex)
+  t.latest = m.data; t.count++
+  if (state.screen === 'requestChat' && state.activePin?.id === m.pinId && state.activeLobbyKey?.slice(0, 16) === m.shortKey) {
     render(); scrollToBottom()
   } else if (state.screen === 'requests' && state.activePin?.id === m.pinId) {
     render()
   } else {
     render() // サイドバーのバッジを更新
-  }
-})
-
-ws.on('lobby.migrated', (msg: unknown) => {
-  const m = msg as { pinId: string; newPinId: string; newPinValue: string }
-  ws.send('inbox.list')
-  // 返信（承認）完了 → inbox に新しい受信箱が生成された。requests 画面は戻す
-  if (state.activePin?.id === m.pinId && (state.screen === 'requestChat' || state.screen === 'requests')) {
-    state.screen = 'welcome'
-    state.activePin = null
-    state.activeLobbyKey = null
-    render()
   }
 })
 
@@ -1117,13 +1161,44 @@ ws.on('number.renewed', (msg: unknown) => {
 })
 
 // ===== Helpers =====
+// The longest custom PIN lifetime per unit: 52 weeks, as the server takes it.
+const EXPIRY_MAX = { h: 8736, d: 364, w: 52 } as const
+
+// The custom lifetime as typed, kept within 1 and the unit's maximum.
+function customExpiry(num: string, unit: 'h' | 'd' | 'w') {
+  const n = Math.min(Math.max(Math.floor(Number(num)) || 1, 1), EXPIRY_MAX[unit])
+  return `${n}${unit}`
+}
+
+// The thread of one requester on a public PIN, found by its first 16 characters (a page opened
+// later knows only those) and given the full key once it is known. Added when missing.
+function lobbyThread(pinId: string, pubKeyHex: string, add = true) {
+  const shortKey = pubKeyHex.slice(0, 16)
+  const threads = state.lobbyThreads[pinId] || (state.lobbyThreads[pinId] = [])
+  let t = threads.find(x => x.shortKey === shortKey)
+  if (!t && add) threads.push(t = { pubKeyHex, shortKey, latest: null, count: 0 })
+  if (t && pubKeyHex.length > t.pubKeyHex.length) t.pubKeyHex = pubKeyHex
+  if (state.activePin?.id === pinId && state.activeLobbyKey?.slice(0, 16) === shortKey && pubKeyHex.length > state.activeLobbyKey.length) {
+    state.activeLobbyKey = pubKeyHex
+  }
+  return t || { pubKeyHex, shortKey, latest: null, count: 0 }
+}
+
+// The requesters of each public PIN, for the sidebar, without opening the PIN.
+function loadRequestLists() {
+  for (const pin of state.inbox) {
+    if (pin.type === 'lobby' && !state.lobbyThreads[pin.id]) ws.send('lobby.list', { pinId: pin.id })
+  }
+}
+
+// Whether a message with this localId was there to update.
 function updateMessageStatus(pinId: string, localId: string, status: Message['status']) {
   const msgs = state.messages[pinId] || []
   const idx = msgs.findIndex(m => m.localId === localId)
-  if (idx !== -1) {
-    msgs[idx] = { ...msgs[idx], status }
-    state.messages[pinId] = msgs
-  }
+  if (idx === -1) return false
+  msgs[idx] = { ...msgs[idx], status }
+  state.messages[pinId] = msgs
+  return true
 }
 
 function renderIfActivePin(pinId: string, scroll: boolean) {

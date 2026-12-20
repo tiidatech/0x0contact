@@ -6,6 +6,7 @@ import * as rootIdentity from '../storage/root-identity.js'
 import * as routes from '../storage/routes-v2.js'
 import * as messagesStore from '../storage/messages.js'
 import { scheduleAt } from '../core/expiry.js'
+import { printable } from '../core/terminal-text.js'
 
 // `c0x0 route …`: v2 key-bound routes (docs/adr/0005). Only registered when
 // ZX0_IDENTITY_V2=on; nothing here touches number/PIN channels.
@@ -16,7 +17,7 @@ const EXPIRES = { '24h': 24 * 3600, '7d': 7 * 24 * 3600 }
 function requireRoot() {
   const root = rootIdentity.load()
   if (!root) {
-    gray('// no root identity. run: 0x0 route init')
+    gray('// no root identity. run: c0x0 route init')
     process.exit(1)
   }
   return root
@@ -44,7 +45,7 @@ export function cmdRouteNew({ request = false, expires } = {}) {
   const route = routes.create({ kind, exp })
   console.log(buildInvitation(routeKeyPair(root, route.index), { kind, exp }))
   gray(`// route ${route.index} open (${kind}${exp ? `, expires ${new Date(exp * 1000).toISOString()}` : ''})`)
-  gray('// run: 0x0 route listen')
+  gray('// run: c0x0 route listen')
 }
 
 export function cmdRouteList() {
@@ -70,7 +71,7 @@ export async function cmdRouteListen() {
   const root = requireRoot()
   const open = routes.open()
   if (open.length === 0) {
-    gray('// no open routes. run: 0x0 route new')
+    gray('// no open routes. run: c0x0 route new')
     process.exit(0)
   }
   const handles = []
@@ -83,7 +84,7 @@ export async function cmdRouteListen() {
         const msg = parseMessage(data)
         if (!msg || msg.type !== 'message' || typeof msg.content !== 'string') return
         messagesStore.append(historyKey, { from: 'peer', content: msg.content, isMine: false, pubKeyHex: senderKey })
-        console.log(chalk.gray(`[route ${route.index}] ${senderKey.slice(0, 16)} `) + msg.content)
+        console.log(chalk.gray(`[route ${route.index}] ${senderKey.slice(0, 16)} `) + printable(msg.content, { block: true }))
       })
     }))
     if (route.exp !== null) {

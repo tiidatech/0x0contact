@@ -1,5 +1,9 @@
 type EventHandler = (data: unknown) => void
 const SESSION_STORAGE_KEY = '0x0.web.session'
+// The server closes with this when it stops; a restart prints a new link, so this one is done.
+const STOPPED_CLOSE_CODE = 4000
+// Tries in a row that never open before giving up: the server is gone or has a new link.
+const MAX_FAILED_TRIES = 5
 
 class WsClient {
   private ws: WebSocket | null = null
@@ -7,6 +11,7 @@ class WsClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private sessionToken: string | null
   private destroyed = false
+  private failedTries = 0
 
   constructor() {
     const params = new URLSearchParams(location.hash.slice(1))
@@ -24,6 +29,7 @@ class WsClient {
     if (this.destroyed) return
     if (!this.sessionToken) {
       console.error('[0x0] missing web session token; reopen the URL printed by c0x0 web')
+      this.emit('connection.stopped')
       return
     }
 
@@ -41,13 +47,24 @@ class WsClient {
       } catch {}
     }
 
-    this.ws.onclose = () => {
-      if (!this.destroyed) this.reconnectTimer = setTimeout(() => this.connect(), 2000)
+    this.ws.onopen = () => { this.failedTries = 0 }
+
+    this.ws.onclose = (e?: CloseEvent) => {
+      if (this.destroyed) return
+      if (e?.code === STOPPED_CLOSE_CODE || ++this.failedTries >= MAX_FAILED_TRIES) {
+        this.emit('connection.stopped')
+        return
+      }
+      this.reconnectTimer = setTimeout(() => this.connect(), 2000)
     }
 
     this.ws.onerror = () => {
       this.ws?.close()
     }
+  }
+
+  private emit(event: string) {
+    for (const handler of this.handlers.get(event) || []) handler({ event })
   }
 
   on(event: string, handler: EventHandler) {

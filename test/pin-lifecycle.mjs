@@ -6,12 +6,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import ts from 'typescript'
-import { DURATION_RE, parseExpiry } from '../src/core/expiry.js'
+import { DURATION_RE, durationMs, parseExpiry } from '../src/core/expiry.js'
 import { combineStates } from '../src/core/network-check.js'
 import * as uri from '../src/core/uri.js'
 import * as legacyAck from '../src/core/legacy-ack.js'
 import * as pushCap from '../src/core/push-cap.js'
 import * as peerName from '../src/core/peer-name.js'
+import * as label from '../src/core/label.js'
 
 // The real trust store and the shared admission rule, in a temporary home.
 const trustHome = fs.mkdtempSync(path.join(os.tmpdir(), '0x0-lifecycle-'))
@@ -241,7 +242,7 @@ const queueStore = {
     state.queue = state.queue.filter(item => item.expiresAt > Date.now())
   },
   loadAll: () => state.queue,
-  append: ({ type, pinId = null, pinValueHash = null, theirNumber = null, pin = null, content, localId = null }) => {
+  append: ({ type, pinId = null, pinValueHash = null, theirNumber = null, pin = null, peer = null, content, localId = null }) => {
     const item = {
       id: localId || nextId('queue'),
       type,
@@ -249,6 +250,7 @@ const queueStore = {
       pinValueHash,
       theirNumber,
       pin,
+      ...(peer ? { peer } : {}),
       content,
       timestamp: Date.now(),
       expiresAt: Date.now() + 72 * 3_600_000
@@ -256,7 +258,12 @@ const queueStore = {
     state.queue.push(item)
     return item
   },
-  remove: id => { state.queue = state.queue.filter(item => item.id !== id) },
+  remove: id => {
+    const before = state.queue.length
+    state.queue = state.queue.filter(item => item.id !== id)
+    return state.queue.length < before
+  },
+  watch: () => () => {},
   removeByPinId: pinId => {
     const before = state.queue.length
     state.queue = state.queue.filter(item => !(item.type === 'pin' && item.pinId === pinId))
@@ -272,6 +279,11 @@ const queueStore = {
   removeAllPinMessages: () => {
     const before = state.queue.length
     state.queue = state.queue.filter(item => item.type !== 'pin')
+    return before - state.queue.length
+  },
+  removeContact: (theirNumber, pin) => {
+    const before = state.queue.length
+    state.queue = state.queue.filter(item => !(item.type === 'contact' && item.theirNumber === theirNumber && item.pin === pin))
     return before - state.queue.length
   }
 }
@@ -330,14 +342,16 @@ const profile = { name: '' }
 const stubs = {
   '../core/swarm.js': {
     createSwarm: () => new FakeSwarm(),
-    openChannel: (topic, proof, onConnection) => { const swarm = new FakeSwarm(); swarm.on('connection', onConnection); return swarm }
+    openChannel: (topic, proof, onConnection) => { const swarm = new FakeSwarm(); swarm.on('connection', onConnection); return swarm },
+    keepAnnounced: (swarm, session) => session
   },
+  '../core/label.js': label,
   '../core/network-check.js': { combineStates },
   '../core/channel.js': { channelSecret },
   '../core/pin-proof.js': { pinProof: () => null },
   '../core/message.js': { createMessage, createFileMessage, createPinMigrate, parseMessage },
   '../core/pin.js': { generatePin, PIN_LENGTH: 16 },
-  '../core/expiry.js': { scheduleAt, DURATION_RE, parseExpiry },
+  '../core/expiry.js': { scheduleAt, DURATION_RE, durationMs, parseExpiry },
   '../core/uri.js': uri,
   '../core/identity.js': { generateNumber: () => '0x0-999-9999-9999' },
   '../storage/identity.js': identityStore,
@@ -348,6 +362,20 @@ const stubs = {
   '../storage/trust.js': trustStore,
   '../core/peer-gate.js': peerGate,
   '../core/legacy-ack.js': legacyAck,
+  // As src/core/lobby-replies.js, on the stores above.
+  '../core/lobby-replies.js': {
+    KEY_RE: /^[0-9a-f]{64}$/,
+    queueReply: (pin, peer, content, localId = null) => queueStore.append({ type: 'pin', pinId: pin.id, pinValueHash: pin.valueHash, peer, content, localId }),
+    replySender: (pin, peer, { onDelivered = () => {}, setTimer } = {}) => legacyAck.createAckSender({
+      pending: () => state.queue.filter(i => i.type === 'pin' && i.pinId === pin.id && i.pinValueHash === pin.valueHash && i.peer === peer),
+      encode: item => createMessage(item.content, item.id),
+      delivered: (item, info) => {
+        if (queueStore.remove(item.id)) messagesStore.append(pin.value, { from: state.identity?.number ?? '', content: item.content, isMine: true, pubKeyHex: peer.slice(0, 16), timestamp: item.timestamp, localId: item.id })
+        onDelivered(item, info)
+      },
+      ...(setTimer ? { setTimer } : {})
+    })
+  },
   '../storage/seen-legacy.js': seenStore,
   '../core/push-cap.js': pushCap,
   '../core/push-notify.js': { pushSendingEnabled: () => false, sendNotify: () => false },
@@ -886,6 +914,29 @@ await test('a public PIN says hello and ACKs requesters but stores repeats once'
   assert.equal(written(requester).filter(f => f.type === 'ack').length, 2)
 })
 
+await test('a reply on a public PIN waits for the requester, keeps them on the PIN, and leaves on their receipt', async () => {
+  const pin = makePin({ type: 'lobby' })
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const pinsBefore = state.pins.length
+  const result = await ws.engine.dispatch({ cmd: 'message.send', pinId: pin.id, pubKeyHex: KEY_A, content: 'see you', localId: 'local-0200' })
+  assert.equal(result.status, 'queued')
+  assert.equal(state.pins.length, pinsBefore, 'no other PIN (ADR 0013: no move)')
+  assert.equal(state.queue.filter(i => i.peer === KEY_A).length, 1)
+  assert.equal(events(ws, 'lobby.migrated').length, 0)
+
+  const requester = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', requester)
+  await requester.emit('data', helloFrame)
+  const reply = written(requester).find(f => f.type === 'message')
+  assert.equal(reply?.id, 'local-0200')
+  assert.ok(!written(requester).some(f => f.type === 'pin_migrate'))
+  await requester.emit('data', ackFrame('local-0200'))
+  assert.equal(state.queue.length, 0)
+  assert.equal(ws.engine.deliveryOutcome('local-0200'), 'delivered')
+  assert.equal(messagesStore.list(pin.value, 100, KEY_A.slice(0, 16)).filter(m => m.isMine).length, 1)
+})
+
 console.log('\n── Names people give themselves (ADR 0017)')
 
 const nameFrame = name => Buffer.from(JSON.stringify({ version: '1', type: 'name', name }))
@@ -949,6 +1000,19 @@ await test('a new device does not inherit the old one\'s name; revoking the PIN 
   assert.equal(peerNames.get(`pin:${pin.id}:${pin.valueHash}`), '')
 })
 
+await test('chat.start takes the address as typed; contact.remove drops what is queued to it', async () => {
+  const ws = await setup()
+  const contact = await ws.engine.dispatch({ cmd: 'chat.start', theirNumber: ' ０ｘ０－１１１－２２２２－４４４４ ', theirPin: 'ABCDEF' })
+  assert.equal(contact.theirNumber, '0x0-111-2222-4444')
+  assert.equal(contact.theirPin, 'abcdef')
+  const other = await ws.engine.dispatch({ cmd: 'chat.start', theirNumber: '0x0-111-2222-5555', theirPin: 'abcdef' })
+  await ws.engine.dispatch({ cmd: 'contact.message.send', contactId: contact.id, content: 'to be dropped' })
+  await ws.engine.dispatch({ cmd: 'contact.message.send', contactId: other.id, content: 'stays' })
+  assert.equal(state.queue.length, 2)
+  await ws.receive({ cmd: 'contact.remove', contactId: contact.id })
+  assert.deepEqual(state.queue.map(item => item.content), ['stays'])
+})
+
 await test('contacts and public PIN requesters: names both ways', async () => {
   const ws = await setup()
   profile.name = 'Agent 7'
@@ -974,6 +1038,97 @@ await test('contacts and public PIN requesters: names both ways', async () => {
   await requester.emit('data', idMsg('hello shop', 'peer-0104'))
   assert.equal(events(lobby, 'lobby.message').at(-1).claimedName, 'Carol')
   assert.equal(lobby.engine.peerName({ pinId: pin.id, pubKeyHex: KEY_B }), 'Carol')
+})
+
+console.log('\n── Web UI fixes')
+
+await test('a bad expiry or a failing command is ignored, and nothing is created', async () => {
+  const ws = await setup()
+  for (const expiry of [5, 'garbage', { a: 1 }, ['24h']]) await ws.receive({ cmd: 'pin.create', expiry })
+  await ws.receive(null)
+  assert.equal(events(ws, 'pin.created').length, 0)
+  assert.equal(state.pins.length, 0)
+  await ws.receive({ cmd: 'pin.create', expiry: '24h' })
+  assert.equal(events(ws, 'pin.created').length, 1)
+})
+
+await test('public PIN: a reply to a connected requester goes out at once, on the same PIN', async () => {
+  const pin = makePin({ type: 'lobby' })
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const requester = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', requester)
+  await requester.emit('data', helloFrame)
+  await ws.receive({ cmd: 'message.send', pinId: pin.id, pubKeyHex: KEY_A, content: 'welcome', localId: 'reply-0003' })
+  assert.equal(swarms.length, 1, 'no other PIN to listen on (ADR 0013: no move)')
+  assert.ok(!written(requester).some(f => f.type === 'pin_migrate'))
+  assert.deepEqual(written(requester).filter(f => f.type === 'message').map(f => f.content), ['welcome'])
+  await requester.emit('data', ackFrame('reply-0003'))
+  assert.equal(events(ws, 'message.sent').at(-1).localId, 'reply-0003')
+})
+
+await test('public PIN: a web reply to a requester who left waits, and goes out when they are back', async () => {
+  const pin = makePin({ type: 'lobby' })
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const first = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', first)
+  await first.emit('close')
+  await ws.receive({ cmd: 'message.send', pinId: pin.id, pubKeyHex: KEY_A, content: 'later', localId: 'reply-0001' })
+  const queued = events(ws, 'message.queued').at(-1)
+  assert.deepEqual([queued.localId, queued.shortKey, queued.data.content], ['reply-0001', KEY_A.slice(0, 16), 'later'])
+  assert.equal(events(ws, 'message.sent').length, 0)
+  const back = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', back)
+  await back.emit('data', helloFrame)
+  await flush()
+  assert.deepEqual(written(back).filter(f => f.type === 'message' || f.type === 'pin_migrate').map(f => f.type === 'message' ? f.content : f.type), ['later'])
+  await back.emit('data', ackFrame('reply-0001'))
+  assert.equal(events(ws, 'message.sent').at(-1).localId, 'reply-0001')
+})
+
+await test('public PIN: deny over the WebSocket keeps a requester out, with any reply waiting for them', async () => {
+  const pin = makePin({ type: 'lobby' })
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const requester = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', requester)
+  await ws.receive({ cmd: 'peer.consent', pinId: pin.id, pubKeyHex: KEY_A, expectedKey: KEY_A, consent: 'denied' })
+  assert.equal(requester.destroyed, true, 'deny over the WebSocket reaches the requester')
+  await requester.emit('data', msg('spam'))
+  assert.equal(events(ws, 'lobby.message').length, 0)
+
+  const other = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', other)
+  await other.emit('close')
+  await ws.receive({ cmd: 'message.send', pinId: pin.id, pubKeyHex: KEY_B, content: 'never', localId: 'reply-0002' })
+  await ws.receive({ cmd: 'peer.consent', pinId: pin.id, pubKeyHex: KEY_B, expectedKey: KEY_B, consent: 'denied' })
+  const back = new FakeConnection(KEY_B)
+  await swarms[0].emit('connection', back)
+  await flush()
+  assert.equal(back.destroyed, true)
+  assert.ok(!written(back).some(f => f.content === 'never'))
+  assert.equal(events(ws, 'message.sent').length, 0)
+})
+
+await test('contact: messages still in the outbox are listed as queued when the chat opens', async () => {
+  const ws = await setup()
+  const address = { cmd: 'chat.start', theirNumber: '0x0-111-2222-3333', theirPin: 'abcdef' }
+  const contact = await ws.engine.dispatch(address)
+  await ws.receive({ cmd: 'contact.message.send', contactId: contact.id, content: 'while away', localId: 'contact-0001' })
+  assert.equal(events(ws, 'message.queued').at(-1).data.content, 'while away')
+  await ws.receive(address)
+  const listed = events(ws, 'contact.messages.list').at(-1).data
+  assert.deepEqual(listed.map(m => [m.content, m.status, m.localId]), [['while away', 'queued', 'contact-0001']])
+})
+
+await test('answers to a request go to whoever asked when a reply function is given', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  const answers = []
+  await ws.engine.dispatch({ cmd: 'messages.list', pinId: pin.id }, { reply: (event, payload) => answers.push({ event, ...payload }) })
+  assert.deepEqual(answers.map(a => a.event), ['messages.list'])
+  assert.equal(events(ws, 'messages.list').length, 0)
 })
 
 console.log(`\nAPI lifecycle integration: ${passed} passed, ${failed} failed`)

@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { dataPath } from './home.js'
+import { damagedFileError, dataPath } from './home.js'
 
 // Secret that per-channel peer keys are derived from. Losing it changes every
 // key peers have pinned for this device, so it is created once and never replaced.
@@ -25,11 +25,23 @@ function create() {
   }
 }
 
+// A damaged file is never replaced here (that is a new device to everyone): it throws
+// ZX0_DAMAGED_FILE, and the line people see says to put back a good copy (bin/c0x0.js).
 export function load() {
   if (cached) return cached
   if (!fs.existsSync(FILE)) create()
-  const { secret } = JSON.parse(fs.readFileSync(FILE, 'utf8'))
-  if (typeof secret !== 'string' || !SECRET_RE.test(secret)) throw new Error(`invalid peer secret: ${FILE}`)
+  let secret
+  try { ({ secret } = JSON.parse(fs.readFileSync(FILE, 'utf8')) ?? {}) } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    throw damaged(error)
+  }
+  if (typeof secret !== 'string' || !SECRET_RE.test(secret)) throw damaged()
   cached = Buffer.from(secret, 'hex')
   return cached
+}
+
+function damaged(cause) {
+  const error = damagedFileError(FILE, cause)
+  error.kind = 'peer-secret'
+  return error
 }

@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { dataPath } from './home.js'
+import { damagedFileError, dataPath } from './home.js'
 
 // Pinned peer keys and consent per channel (trust on first use; docs/adr/0012).
 // channelId is the channel topic in hex; public PIN requesters get `${topic}:${key}`.
@@ -17,9 +17,26 @@ export const CONSENT = Object.freeze({ allowed: 'allowed', unknown: 'unknown', d
 // A corrupt file throws rather than resetting: an empty store would pin whoever connects next.
 function readDisk() {
   if (!fs.existsSync(FILE)) return {}
-  const records = JSON.parse(fs.readFileSync(FILE, 'utf8'))
-  if (!records || typeof records !== 'object' || Array.isArray(records)) throw new Error(`invalid trust store: ${FILE}`)
+  let records
+  try { records = JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    throw damaged(error)
+  }
+  if (!records || typeof records !== 'object' || Array.isArray(records)) throw damaged()
   return records
+}
+
+function damaged(cause) {
+  const error = damagedFileError(FILE, cause)
+  error.kind = 'trust'
+  return error
+}
+
+// Checked once when a command that connects starts: a damaged file trusts nobody (every check
+// below throws, and each caller turns that into "not let in"), so everyone would only look
+// offline. Throws ZX0_DAMAGED_FILE, which bin/c0x0.js prints as one line.
+export function assertReadable() {
+  readDisk()
 }
 
 // Renamed into place, so another process never reads a half-written file.
@@ -102,6 +119,16 @@ export function setPinned(channelId, key, consent) {
   if (readDisk()[channelId]?.key !== key) return false
   set(channelId, key, consent)
   return true
+}
+
+// The requesters known on a public PIN's channel: [{ key, consent }] (each has `${channelId}:${key}`).
+export function requesters(channelId) {
+  let records
+  try { records = readDisk() } catch { return [] }
+  const prefix = `${channelId}:`
+  return Object.entries(records)
+    .filter(([id, record]) => id.startsWith(prefix) && typeof record?.key === 'string')
+    .map(([, record]) => ({ key: record.key, consent: record.consent }))
 }
 
 // Sets the consent of a public PIN requester's channel (or pins `key` there).

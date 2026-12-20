@@ -2,12 +2,13 @@ import chalk from 'chalk'
 import { formatAddress } from '../core/uri.js'
 import * as identityStore from '../storage/identity.js'
 import * as pinsStore from '../storage/pins.js'
+import { labelText } from '../core/label.js'
 import { myName } from '../storage/profile.js'
 
 export async function cmdWhoami() {
   const identity = identityStore.load()
   if (!identity) {
-    console.log(chalk.gray('// not initialized. run: 0x0 init'))
+    console.log(chalk.gray('// not initialized. run: c0x0 init'))
     process.exit(1)
   }
 
@@ -26,9 +27,12 @@ export async function cmdWhoami() {
   if (pins.length > 0) {
     console.log(chalk.gray('// active_pins'))
     for (const p of pins) {
-      const label = p.label ? chalk.white(p.label) : chalk.gray('(no label)')
-      console.log(`  ${chalk.hex('#aaaaaa')(p.value)}  ${label}`)
+      const label = p.label ? chalk.white(labelText(p.label)) : chalk.gray('(no label)')
+      const tag = p.type === 'lobby' ? chalk.gray('  public') : ''
+      console.log(`  ${chalk.hex('#aaaaaa')(p.value)}  ${label}${tag}`)
       console.log(chalk.gray(`  ${formatAddress(identity.number, p.value)}`))
     }
+  } else {
+    console.log(chalk.gray('// no active pins. make one to share: c0x0 pin new'))
   }
 }

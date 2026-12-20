@@ -4,7 +4,8 @@ import { formatAddress, buildLegacyUri, buildWebChatUrl } from '../core/uri.js'
 import * as identityStore from '../storage/identity.js'
 import { DATA_DIR } from '../storage/home.js'
 import { webChatEnabled } from '../core/webrtc-host.js'
-import { createPin } from './pin.js'
+import { createPin, pinOptionsLine } from './pin.js'
+import { labelText } from '../core/label.js'
 import { publicRelays } from '../core/relay-setting.js'
 
 // First patched release per Node line (the October 2026 security fixes); keep in
@@ -21,6 +22,14 @@ export function nodeIsRecommended(version = process.versions.node) {
 
 const { version } = createRequire(import.meta.url)('../../package.json')
 
+// One argument of a command line to paste: a --home path with a space in it (`Application
+// Support`, a Windows home with a space in its name) would otherwise reach the server as two arguments.
+export function shellWord(arg, platform = process.platform) {
+  if (platform === 'win32') return /^[\w@%+=:,./\\-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`
+  if (/^[\w@%+=:,./-]+$/.test(arg)) return arg
+  return `'${arg.replace(/'/g, `'\\''`)}'`
+}
+
 // How to register the MCP server on this OS (native Windows needs cmd /c before npx).
 // Pinned to this version (never @latest), and to this data directory if one was chosen.
 function mcpCommands() {
@@ -28,13 +37,20 @@ function mcpCommands() {
   const json = process.platform === 'win32'
     ? { command: 'cmd', args: ['/c', ...args] }
     : { command: args[0], args: args.slice(1) }
-  const server = [json.command, ...json.args].join(' ')
+  const server = [json.command, ...json.args].map(arg => shellWord(arg)).join(' ')
   return { any: server, claude: `claude mcp add 0x0 -- ${server}`, codex: `codex mcp add 0x0 -- ${server}`, json }
 }
 
 // One step from nothing to a shareable address: create the number if needed,
 // issue a PIN, and print how to keep receiving on it.
 export async function cmdSetup({ label = '', expires, once, json = false } = {}) {
+  // Before anything is created: parseExpiry throws on 30m, 0h or 53w (a stack trace here). On
+  // stderr, so that stdout of --json stays empty.
+  const problem = pinOptionsLine({ label, expires, once })
+  if (problem) {
+    console.error(problem)
+    process.exit(1)
+  }
   const { identity, created } = identityStore.loadOrCreate()
   const pin = createPin({ label, expires, once })
   const address = formatAddress(identity.number, pin.value)
@@ -63,10 +79,12 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
   console.log()
   console.log(chalk.gray('address  ') + chalk.white(address))
   if (webChat) console.log(chalk.gray('web chat ') + chalk.white(webChat))
-  if (pin.label) console.log(chalk.gray('label    ') + pin.label)
+  if (pin.label) console.log(chalk.gray('label    ') + labelText(pin.label))
   if (pin.expiry !== 'none') console.log(chalk.gray('expiry   ') + pin.expiry)
   console.log()
-  console.log(chalk.gray('// anyone with this address can message you; people without 0x0 can use the web chat link.'))
+  console.log(chalk.gray(webChat
+    ? '// anyone with this address can message you; people without 0x0 can use the web chat link.'
+    : '// anyone with this address can message you.'))
   if (publicRelays()) console.log(chalk.gray('// public relays are on: whoever uses them to reach you needs them on too (ZX0_PUBLIC_RELAYS=on).'))
   console.log(chalk.gray('// to receive, register the MCP server:'))
   console.log(chalk.gray('  any MCP client  ') + mcp.any)

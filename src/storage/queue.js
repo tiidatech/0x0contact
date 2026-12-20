@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
-import { dataPath, ensurePrivateDir, appendPrivate } from './home.js'
+import { dataPath, ensurePrivateDir, appendPrivate, withLockDir } from './home.js'
 
 const FILE = dataPath('queue.jsonl')
 const TTL = 72 * 3_600_000 // 72時間
@@ -14,24 +14,15 @@ function ensureDir() {
 // file, then replaces it whole: both under this lock, so that no append or removal of another
 // process is lost, and the replacement is a rename, so that a reader never sees it half written.
 const LOCK = FILE + '.lock'
-const LOCK_STALE_MS = 5_000
 function withLock(fn) {
   ensureDir()
-  const until = Date.now() + 2_000
-  for (;;) {
-    try { fs.mkdirSync(LOCK); break } catch (e) {
-      if (e.code !== 'EEXIST') throw e
-      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > LOCK_STALE_MS) { fs.rmdirSync(LOCK); continue } } catch {}
-      if (Date.now() > until) break // carry on rather than lose the message
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
-    }
-  }
-  try { return fn() } finally { try { fs.rmdirSync(LOCK) } catch {} }
+  return withLockDir(LOCK, fn)
 }
 
 // type: 'pin'     → 自分の受信箱PIN経由（pinId, content, localId）
 // type: 'contact' → 相手のPINに直接送る（theirNumber, pin, content）
-export function append({ type, pinId = null, pinValueHash = null, theirNumber = null, pin = null, content, localId = null }) {
+// peer: on a public PIN, the requester (full key) a reply is for (ADR 0013)
+export function append({ type, pinId = null, pinValueHash = null, theirNumber = null, pin = null, peer = null, content, localId = null }) {
   ensureDir()
   const item = {
     id: localId || randomUUID(),
@@ -40,6 +31,7 @@ export function append({ type, pinId = null, pinValueHash = null, theirNumber = 
     pinValueHash,
     theirNumber,
     pin,
+    ...(peer ? { peer } : {}),
     content,
     timestamp: Date.now(),
     expiresAt: Date.now() + TTL
@@ -58,8 +50,51 @@ export function loadAll() {
     .filter(item => item.expiresAt > now)
 }
 
+// true when it was still queued (so this process is the one that took it out).
 export function remove(id) {
-  withLock(() => saveAll(loadAll().filter(i => i.id !== id)))
+  return withLock(() => {
+    const items = loadAll()
+    const rest = items.filter(i => i.id !== id)
+    if (rest.length === items.length) return false
+    saveAll(rest)
+    return true
+  })
+}
+
+// Calls onChange whenever the queue file changes (another process of this home queued or sent
+// something), checked every `ms`. A process that stays connected (listen, mcp, web) writes what
+// another one queued on the connection it already holds. Returns stop().
+export function watch(onChange, ms = 2_000) {
+  const stamp = () => { try { const s = fs.statSync(FILE); return `${s.mtimeMs}:${s.size}:${s.ino}` } catch { return '' } }
+  let last = stamp()
+  const timer = setInterval(() => {
+    const now = stamp()
+    if (now === last) return
+    last = now
+    try { onChange() } catch {}
+  }, ms)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
+// What waits for one address (a contact removed, so nothing goes out to them any more).
+export function removeContact(theirNumber, pin) {
+  return withLock(() => {
+    const items = loadAll()
+    const remaining = items.filter(item => !(item.type === 'contact' && item.theirNumber === theirNumber && item.pin === pin))
+    if (remaining.length !== items.length) saveAll(remaining)
+    return items.length - remaining.length
+  })
+}
+
+// Every queued message, or those with these ids (`c0x0 queue --clear`, `--remove`).
+export function removeAll(ids = null) {
+  return withLock(() => {
+    const items = loadAll()
+    const remaining = ids ? items.filter(item => !ids.has(item.id)) : []
+    if (remaining.length !== items.length) saveAll(remaining)
+    return items.length - remaining.length
+  })
 }
 
 export function removeByPinId(pinId) {

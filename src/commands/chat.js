@@ -1,7 +1,7 @@
 import readline from 'readline'
 import chalk from 'chalk'
 import ora from 'ora'
-import { createSwarm, keepLooking } from '../core/swarm.js'
+import { createSwarm, keepLooking, leaveOwn } from '../core/swarm.js'
 import { channelSecret } from '../core/channel.js'
 import { pinProof } from '../core/pin-proof.js'
 import { createMessage, parseMessage } from '../core/message.js'
@@ -20,24 +20,50 @@ import * as peerNames from '../storage/peer-names.js'
 import * as pushCaps from '../storage/push-caps.js'
 import * as seenIds from '../storage/seen-legacy.js'
 import * as trustStore from '../storage/trust.js'
+import * as receiverLock from '../storage/receiver-lock.js'
 import { myName } from '../storage/profile.js'
 import { openChatHistory } from './chat-history.js'
+import { printable } from '../core/terminal-text.js'
+import { labelText } from '../core/label.js'
+import { receivedEvent } from './listen-report.js'
+import * as execPending from '../storage/exec-pending.js'
+import { checkConnectFiles } from '../storage/connect-files.js'
 
 export async function cmdChat(theirNumber, pin) {
   const identity = identityStore.load()
   if (!identity) {
-    console.log(chalk.gray('// not initialized. run: 0x0 init'))
+    console.log(chalk.gray('// not initialized. run: c0x0 init'))
     process.exit(1)
   }
+  checkConnectFiles()
 
   const history = openChatHistory(identity, theirNumber, pin)
   const { localPin } = history
+  // On my own PIN, as `c0x0 pipe` there: not while a receiver of this home is on it, which would
+  // lose the address when this chat ends (receiver-lock.js); otherwise this chat is the receiver.
+  if (localPin) {
+    let receiver = receiverLock.holder()
+    if (!receiver) receiver = receiverLock.acquire({ command: 'chat', pins: [localPin.id] })
+    if (receiverLock.serves(receiver, localPin)) {
+      console.log(chalk.gray(`// ${receiverLock.receiverRunning(receiver)}`))
+      process.exit(1)
+    }
+  } else if (theirNumber !== identity.number) {
+    // Someone else's address, as `c0x0 pipe` there: not next to a receiver of this home that waits
+    // for the contacts, which would join it with the same key.
+    const receiver = receiverLock.holder()
+    if (receiverLock.waitsForContacts(receiver)) {
+      console.log(chalk.gray(`// ${receiverLock.contactReceiverRunning(receiver)}`))
+      process.exit(1)
+    }
+  }
   const topic = channelSecret(theirNumber, pin)
   const swarm = createSwarm(topic, pinProof(theirNumber, pin))
   let activeConn = null
   let rl = null
   let channelStopped = false
   let expiryTimer = null
+  let leaving = false
 
   // What `c0x0 send` left for this contact while it was away goes out on connect and leaves the
   // queue when they ACK it, or once written to an older peer that never says hello (ADR 0010, as
@@ -50,7 +76,7 @@ export async function cmdChat(theirNumber, pin) {
       history.append({ from: identity.number, content: item.content, isMine: true, timestamp: item.timestamp, localId: item.id })
       const time = new Date(item.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
       if (rl) process.stdout.write('\r\x1b[K')
-      console.log(chalk.gray(`[${time}]`) + chalk.gray(' you: ') + chalk.white(item.content))
+      console.log(chalk.gray(`[${time}]`) + chalk.gray(' you: ') + chalk.white(printable(item.content, { block: true })))
       if (rl) rl.prompt(true)
     },
     setTimer: unrefTimer
@@ -64,7 +90,14 @@ export async function cmdChat(theirNumber, pin) {
     activeConn = null
     sender.close()
     if (revoke && localPin && pinsStore.isCurrentActive(localPin)) pinsStore.revoke(localPin.id)
-    await swarm.destroy().catch(() => {})
+    await leave()
+  }
+
+  // On my own PIN a receiver of this home may have started meanwhile (one on another PIN only let
+  // this one run): leaving must not take the address away from it (swarm.js leaveOwn).
+  function leave() {
+    if (!localPin) return swarm.destroy().catch(() => {})
+    return leaveOwn(swarm, () => pinsStore.isCurrentActive(localPin) && receiverLock.serves(receiverLock.holder(), localPin))
   }
 
   if (localPin && Number.isFinite(localPin.expiresAt)) {
@@ -82,13 +115,16 @@ export async function cmdChat(theirNumber, pin) {
       if (channelStopped || activeConn) return
       spinner.stop()
       console.log(chalk.gray(`// not connected: ${PEER_REFUSED}`))
-      console.log(chalk.gray('// check with them, then allow it in: 0x0 web'))
+      console.log(chalk.gray('// check with them, then allow it in: c0x0 web'))
       await stopChannel()
       process.exit(1)
     }
   })
 
-  keepLooking(swarm.join(topic, { server: true, client: true }), true, () => !activeConn && !channelStopped)
+  // Announced only on my own PIN. Someone else's address is only looked on (every 30 s): on a public
+  // PIN a device announced there would be found by newcomers and taken for the owner.
+  const own = !!localPin
+  keepLooking(swarm.join(topic, { server: own, client: true }), own, () => !activeConn && !channelStopped)
 
   swarm.on('connection', (conn, peerInfo) => {
     if (channelStopped || (localPin && !pinsStore.isCurrentActive(localPin))) {
@@ -113,6 +149,14 @@ export async function cmdChat(theirNumber, pin) {
     }
     const channel = chatChannel(localPin, theirNumber, pin, c, pubKeyHex)
     let shownName = channel && pubKeyHex ? peerNames.get(channel, pubKeyHex) : ''
+    // Who wrote, as listen and read show it: the name they gave themselves only next to their
+    // device's code. On my own PIN their number is unknown (theirNumber is mine).
+    const code = pubKeyHex ? deviceCode(pubKeyHex) : ''
+    const who = () => {
+      const claimed = shownName && code ? `~${shownName} (${code})` : ''
+      if (localPin) return claimed || code || 'them'
+      return theirNumber.slice(0, 16) + '…' + (claimed ? ` ${claimed}` : '')
+    }
 
     // Once their device was let in: hello (delivery receipts; a phone shares its capability in
     // return, ADR 0011), then my name (ADR 0017), then anything queued.
@@ -154,25 +198,31 @@ export async function cmdChat(theirNumber, pin) {
       if (msg.type === 'file' && typeof msg.data !== 'string') return
       if (msg.type !== 'message' && msg.type !== 'file') return
 
-      const content = msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`
+      // Printed without the control characters a terminal would act on; stored as sent.
+      const content = printable(msg.type === 'message' ? msg.content : `file: ${msg.filename || 'file'}`, { block: true })
       const store = () => {
         const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
         // readline の入力行をクリアして上書き表示
         if (rl) process.stdout.write('\r\x1b[K')
         console.log(
           chalk.gray(`[${time}]`) + ' ' +
-          chalk.hex('#888888')(theirNumber.slice(0, 16) + '…' + (shownName ? ` ~${shownName}` : '') + ': ') +
+          chalk.hex('#888888')(who() + ': ') +
           chalk.hex('#aaaaaa')(content)
         )
 
+        // On my own PIN theirNumber is my own number: the other side is a device, kept as `peer`
+        // as listen and pipe keep it (on a public PIN in the requester's own thread).
         history.append({
-          from: theirNumber,
+          from: localPin ? 'peer' : theirNumber,
           content: msg.type === 'message' ? msg.content : undefined,
           type: msg.type,
           filename: msg.filename,
           mimeType: msg.mimeType,
-          isMine: false
+          isMine: false,
+          ...(localPin?.type === 'lobby' && pubKeyHex ? { pubKeyHex: pubKeyHex.slice(0, 16) } : {})
         })
+        // Kept for `listen --exec`, which runs its command for it later (exec-pending.js).
+        execPending.add(receivedEvent({ localPin, address: `${theirNumber}/${pin}`, label: c?.label, name: shownName, pubKeyHex, msg }))
       }
       // A message is ACKed once stored, and a resend of one already stored is only ACKed again.
       // Files are stored as they come, without a receipt (as in the engine).
@@ -191,9 +241,10 @@ export async function cmdChat(theirNumber, pin) {
 
     conn.on('close', () => {
       sender.detach(conn)
+      activeConn = null
+      if (leaving) return // :quit already said [disconnected]
       console.log()
       console.log(chalk.gray('[peer disconnected]'))
-      activeConn = null
     })
 
     if (!rl) rl = startRepl()
@@ -231,20 +282,23 @@ export async function cmdChat(theirNumber, pin) {
     })
 
     r.prompt()
+    // After :quit (or ctrl+d) the interface is closed; a prompt then would throw ERR_USE_AFTER_CLOSE.
+    let closed = false
+    const prompt = () => { if (!closed) r.prompt() }
 
     r.on('line', async (line) => {
       const input = line.trim()
-      if (!input) { r.prompt(); return }
+      if (!input) { prompt(); return }
 
       if (input.startsWith(':')) {
         await handleCommand(input.slice(1).trim(), r)
-        r.prompt()
+        prompt()
         return
       }
 
       if (!activeConn) {
         console.log(chalk.gray('// not connected yet'))
-        r.prompt()
+        prompt()
         return
       }
 
@@ -256,12 +310,14 @@ export async function cmdChat(theirNumber, pin) {
 
       history.append({ from: identity.number, content: input, isMine: true })
 
-      r.prompt()
+      prompt()
     })
 
     r.on('close', async () => {
+      closed = true
+      leaving = true
       console.log(chalk.gray('[disconnected]'))
-      await swarm.destroy()
+      await leave()
       process.exit(0)
     })
 
@@ -271,8 +327,11 @@ export async function cmdChat(theirNumber, pin) {
   async function handleCommand(cmd, r) {
     switch (cmd) {
       case 'help':
-        console.log(chalk.gray(':pin rotate  — change pin and get new one'))
-        console.log(chalk.gray(':pin info    — show current pin info'))
+        // Only a PIN of my own can be rotated or shown.
+        if (localPin) {
+          console.log(chalk.gray(':pin rotate  — change pin and get new one'))
+          console.log(chalk.gray(':pin info    — show current pin info'))
+        }
         console.log(chalk.gray(':history     — show message history'))
         console.log(chalk.gray(':clear       — clear screen'))
         console.log(chalk.gray(':quit / :q   — disconnect and exit'))
@@ -294,7 +353,7 @@ export async function cmdChat(theirNumber, pin) {
 
       case 'pin info':
         console.log(chalk.gray(`pin: ${pin}`))
-        if (localPin) console.log(chalk.gray(`label: ${localPin.label || '(none)'}`))
+        if (localPin) console.log(chalk.gray(`label: ${labelText(localPin.label) || '(none)'}`))
         break
 
       case 'history':
@@ -308,7 +367,7 @@ export async function cmdChat(theirNumber, pin) {
               const prefix = msg.isMine
                 ? chalk.gray(`[${t}] you: `)
                 : chalk.gray(`[${t}] them: `)
-              console.log(prefix + chalk.white(msg.content))
+              console.log(prefix + chalk.white(printable(msg.content ?? `file: ${msg.filename || 'file'}`, { block: true })))
             }
           }
         }

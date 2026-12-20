@@ -11,9 +11,15 @@ export function numberToMnemonic(number) {
   return bip39.entropyToMnemonic(buf.toString('hex'))
 }
 
+const NUMBER_RE = /^0x0-\d{3}-\d{4}-\d{4}$/
+
+// Words as people type them: any case, any spaces between. Throws unless they are 12 valid words
+// that hold a number (other 12-word phrases are valid BIP39 but hold more than 11 digits).
 export function mnemonicToNumber(words) {
-  const entropy = bip39.mnemonicToEntropy(words)
+  const entropy = bip39.mnemonicToEntropy(String(words).trim().toLowerCase().split(/\s+/).join(' '))
   const n = BigInt('0x' + entropy)
   const digits = n.toString().padStart(11, '0')
-  return `0x0-${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`
+  const number = `0x0-${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`
+  if (!NUMBER_RE.test(number)) throw new Error('not a number backup')
+  return number
 }

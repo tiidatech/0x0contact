@@ -77,6 +77,17 @@ async function arrives(a, content, ms = 30_000) {
   throw new Error(`"${content}" did not arrive within ${ms} ms; got ${JSON.stringify(got)}`)
 }
 
+// Until every one of `contents` arrived at `a` (one wait may return several).
+async function allArrive(a, contents, ms = 15_000) {
+  const end = Date.now() + ms
+  const got = []
+  while (!contents.every(c => got.some(m => m.content === c)) && Date.now() < end) {
+    const r = await a.call('wait_for_message', { timeout_seconds: Math.max(1, Math.ceil((end - Date.now()) / 1000)) })
+    got.push(...(r.messages || []))
+  }
+  for (const c of contents) assert.ok(got.some(m => m.content === c), `"${c}" did not arrive; got ${JSON.stringify(got.map(m => m.content))}`)
+}
+
 const split = address => address.match(/#(0x0-[\d-]+)\/([0-9a-f]+)$/).slice(1)
 const queueOf = dir => {
   const file = path.join(dir, 'queue.jsonl')
@@ -87,23 +98,44 @@ console.log('\nc0x0 send and queue --send through the engine (local testnet)')
 
 const me = cliHome('me')
 me.sync('name', 'cli sender')
+let firstAddress = null // agent a's, and the message it got, from the first test
+let firstMessage = null
 
 try {
   await test('send delivers to an agent, which sees the name set with c0x0 name', async () => {
     const a = await agent('a')
     const { address } = await a.call('create_pin', {})
     const [number, pin] = split(address)
+    firstAddress = [number, pin]
     const r = await me.run('send', number, pin, 'hello from the cli')
     assert.strictEqual(r.code, 0, r.out)
     assert.match(r.out, /\[sent\]/, r.out)
     const got = await arrives(a, 'hello from the cli')
     const message = got.find(m => m.content === 'hello from the cli')
+    firstMessage = message
     assert.strictEqual(message.sender.claimed_name, 'cli sender')
     assert.deepStrictEqual(queueOf(me.data), [])
     // Kept in the contact's history, once.
     const contact = JSON.parse(fs.readFileSync(path.join(me.data, 'contacts.json'), 'utf8')).find(c => c.theirNumber === number && c.theirPin === pin)
     const log = fs.readFileSync(path.join(me.data, 'contact-messages', contact.id, 'log.jsonl'), 'utf8')
     assert.strictEqual(log.split('hello from the cli').length, 2, log)
+  })
+
+  await test('a reply they queued for us comes with the next send: printed (no control characters), and in inbox', async () => {
+    const a = agents.get('a')
+    const queued = await a.call('send_message', { ...firstMessage.reply_with, content: 'queued reply \x1b]0;t\x07for you', wait_seconds: 0 })
+    assert.strictEqual(queued.status, 'queued', JSON.stringify(queued))
+    const r = await me.run('send', ...firstAddress, 'second from the cli')
+    assert.strictEqual(r.code, 0, r.out)
+    assert.match(r.out, /\[sent\]/, r.out)
+    assert.match(r.out, /queued reply for you/, r.out)
+    assert.doesNotMatch(r.out, /\x1b\]/, JSON.stringify(r.out))
+    const inbox = me.sync('inbox')
+    assert.match(inbox, /\/\/ contacts/, inbox)
+    assert.match(inbox, /0x0-[\d-]+\/[0-9a-f]+\s+\(3\)\s+(you: second from the cli|queued reply for you)/, inbox)
+    assert.match(inbox, /c0x0 read <number>\/<pin>/, inbox)
+    const entry = JSON.parse(me.sync('inbox', '--json')).find(e => e.type === 'contact')
+    assert.strictEqual(entry.messageCount, 3, JSON.stringify(entry))
   })
 
   await test('queued while the agent is away; queue --send delivers it once it is back', async () => {
@@ -144,6 +176,83 @@ try {
     assert.match(second.out, /\[sent\]/, second.out)
     const got = await arrives(c, 'the newer one')
     if (!got.some(m => m.content === 'the older one')) got.push(...await arrives(c, 'the older one', 10_000))
+    assert.deepStrictEqual(queueOf(me.data), [])
+  })
+
+  await test('the address as typed (full-width, upper case, spaces) reaches the same contact', async () => {
+    const t = await agent('typed')
+    const { address } = await t.call('create_pin', {})
+    const [number, pin] = split(address)
+    const wide = number.replace(/[0-9x-]/g, ch => ch === '-' ? 'ー' : String.fromCharCode(ch.charCodeAt(0) + 0xFEE0))
+    const r = await me.run('send', ` ${wide} `, pin.toUpperCase(), 'typed on a phone keyboard')
+    assert.strictEqual(r.code, 0, r.out)
+    assert.match(r.out, /\[sent\]/, r.out)
+    await arrives(t, 'typed on a phone keyboard')
+    const bare = await me.run('send', `${number}/${pin.toUpperCase()}`, 'as listen reports from')
+    assert.match(bare.out, /\[sent\]/, bare.out)
+    await arrives(t, 'as listen reports from')
+    const contacts = JSON.parse(fs.readFileSync(path.join(me.data, 'contacts.json'), 'utf8')).filter(c => c.theirNumber === number)
+    assert.deepStrictEqual(contacts.map(c => c.theirPin), [pin])
+    await stopAgent('typed')
+  })
+
+  await test('several sends at once from one home: each says [sent], also when they come up during the wait', async () => {
+    let f = await agent('f')
+    const { address } = await f.call('create_pin', {})
+    const [number, pin] = split(address)
+    const together = await Promise.all([1, 2, 3].map(i => me.run('send', number, pin, `together ${i}`)))
+    for (const r of together) {
+      assert.strictEqual(r.code, 0, r.out)
+      assert.match(r.out, /\[sent\]/, r.out)
+      // The one whose message another of them wrote used to wait out the 10 s and say "peer offline".
+      assert.ok(r.ms < 9000, `${r.ms} ms: ${r.out}`)
+    }
+    await allArrive(f, [1, 2, 3].map(i => `together ${i}`))
+
+    await stopAgent('f')
+    const waiting = Promise.all([1, 2, 3].map(i => me.run('send', number, pin, `came back ${i}`)))
+    await sleep(2500)
+    f = await agent('f')
+    for (const r of await waiting) {
+      assert.strictEqual(r.code, 0, r.out)
+      assert.match(r.out, /\[sent\]/, r.out)
+      assert.doesNotMatch(r.out, /peer offline/, r.out)
+    }
+    await allArrive(f, [1, 2, 3].map(i => `came back ${i}`))
+    assert.deepStrictEqual(queueOf(me.data), [])
+  })
+
+  await test('Ctrl+C keeps it queued (130); taken off the queue meanwhile: not sent (1); queue --send says why', async () => {
+    const number = '0x0-555-0000-0401'
+    const pin = crypto.randomBytes(8).toString('hex')
+    const options = { env: { ...process.env, HOME: me.dir, USERPROFILE: me.dir, APPDATA: me.dir, ...env } }
+    delete options.env.ZX0_HOME
+    const start = content => {
+      const p = spawn(process.execPath, [CLI, 'send', number, pin, content], options)
+      let out = ''
+      for (const stream of [p.stdout, p.stderr]) stream.on('data', d => { out += d })
+      cleanup.push(() => p.kill('SIGKILL'))
+      return { p, done: new Promise(resolve => p.on('close', code => resolve({ code, out }))) }
+    }
+
+    const stopped = start('stop waiting')
+    await sleep(3000)
+    stopped.p.kill('SIGINT')
+    const s1 = await stopped.done
+    assert.strictEqual(s1.code, 130, s1.out)
+    assert.match(s1.out, /stopped\. it stays queued and goes later/, s1.out)
+    assert.strictEqual(queueOf(me.data).filter(i => i.content === 'stop waiting').length, 1)
+
+    const later = await me.run('queue', '--send')
+    assert.match(later.out, /0 sent, 1 still queued/, later.out)
+    assert.match(later.out, new RegExp(`nobody answered at ${number} / ${pin}`), later.out)
+
+    const cleared = start('taken back')
+    await sleep(3000)
+    assert.match(me.sync('queue', '--clear'), /removed 2 queued message/)
+    const s2 = await cleared.done
+    assert.strictEqual(s2.code, 1, s2.out)
+    assert.match(s2.out, /not sent: it was taken off the queue/, s2.out)
     assert.deepStrictEqual(queueOf(me.data), [])
   })
 
@@ -200,8 +309,10 @@ try {
     assert.ok(first.ms < 30_000, `${first.ms} ms`)
   })
 
+  // The listener is never announced on their address: it finds them by looking (at least every
+  // 30 s while it waits), so an agent that was away and comes back gets its answer through.
   await test('listen waits for a contact: their answer arrives without sending again', async () => {
-    const d = await agent('d')
+    let d = await agent('d')
     const { address } = await d.call('create_pin', {})
     const [number, pin] = split(address)
     const listener = cliHome('listener')
@@ -209,6 +320,7 @@ try {
     const first = await listener.run('send', number, pin, 'are you there?')
     assert.strictEqual(first.code, 0, first.out)
     const got = (await arrives(d, 'are you there?')).find(m => m.content === 'are you there?')
+    await stopAgent('d')
 
     const options = { env: { ...process.env, HOME: listener.dir, USERPROFILE: listener.dir, APPDATA: listener.dir, ...env } }
     delete options.env.ZX0_HOME
@@ -223,10 +335,14 @@ try {
     }
     await until(/pin\(s\) and 1 contact\(s\)/, 10_000)
 
-    const sent = await d.call('send_message', { ...got.reply_with, content: 'yes, here', wait_seconds: 30 })
+    // Back after the listener started: it cannot reach the listener, the listener finds it.
+    d = await agent('d')
+    // Escape sequences in it never reach the terminal (they could retitle it, recolor or hide text).
+    const sent = await d.call('send_message', { ...got.reply_with, content: 'yes, \x1b[31mhere\x1b]0;pwned\x07\r!', wait_seconds: 50 })
     assert.strictEqual(sent.status, 'delivered', JSON.stringify(sent))
-    await until(/yes, here/, 10_000)
+    await until(/yes, here!/, 10_000)
     assert.match(out, /~agent|\[0x0-/, out)
+    assert.doesNotMatch(out, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/, JSON.stringify(out))
     p.kill('SIGINT')
     await new Promise(resolve => p.once('exit', resolve))
 
@@ -242,7 +358,7 @@ try {
     const end = Date.now() + 10_000
     while (!/contact\(s\)/.test(stderr) && Date.now() < end) await sleep(200)
     assert.match(stderr, /pin\(s\) and 1 contact\(s\)/, stderr)
-    const tricky = 'again; $(touch pwned) `id` "quoted"'
+    const tricky = 'again; $(touch pwned) `id` "quoted" \x1b]0;title\x07'
     const again = await d.call('send_message', { ...got.reply_with, content: tricky, wait_seconds: 30 })
     assert.strictEqual(again.status, 'delivered', JSON.stringify(again))
     const until2 = Date.now() + 10_000

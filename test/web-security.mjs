@@ -119,7 +119,7 @@ await test('upgrade authorization — requires exact origin and token', () => {
 
 identityStore.save({ number: '0x0-123-4567-8901', createdAt: Date.now() })
 const sessionToken = createWebSessionToken()
-const { server, wss, port } = await startWebServer(0, { sessionToken })
+const { port, close } = await startWebServer(0, { sessionToken })
 const wsUrl = `ws://127.0.0.1:${port}`
 const origin = `http://127.0.0.1:${port}`
 
@@ -145,9 +145,7 @@ try {
     assert.strictEqual(message.data.number, '0x0-123-4567-8901')
   })
 } finally {
-  for (const client of wss.clients) client.terminate()
-  await new Promise(resolve => wss.close(resolve))
-  await new Promise(resolve => server.close(resolve))
+  await close()
   fs.rmSync(tmpHome, { recursive: true, force: true })
 }
 
