@@ -650,7 +650,9 @@ test('0x0 send — own address, blank and too long messages are refused before a
   assert.throws(() => run(`send ${me} a3f9 hello`), e => e.status === 1 && /not sent: that is your own address/.test(e.stdout))
   assert.throws(() => run(`send 0x0-999-1234-0001 b4c5d6 '   '`), e => e.status === 1 && /not sent: the message is empty/.test(e.stdout))
   assert.throws(() => run(`send 0x0-999-1234-0001 b4c5d6 "$(printf '\\n')"`), e => e.status === 1 && /the message is empty/.test(e.stdout))
-  const emoji = '😀'.repeat(32_769)
+  // Over the limit in UTF-16 units yet well under Linux's 128 KiB cap on one argument or variable
+  // (32,769 emoji alone would be 131,076 bytes: E2BIG there).
+  const emoji = 'a'.repeat(65_000) + '😀'.repeat(269)
   assert.throws(() => execSync(`${CLI} send 0x0-999-1234-0001 b4c5d6 "$MSG"`, { env: { ...ENV, MSG: emoji }, cwd: CLI_DIR, encoding: 'utf8' }),
     e => e.status === 1 && /too long: 65538 of at most 65536 \(most emoji count as 2\)/.test(e.stdout))
 })
