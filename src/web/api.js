@@ -1,4 +1,3 @@
-import path from 'path'
 import { randomUUID } from 'crypto'
 import { createSwarm, keepAnnounced, openChannel } from '../core/swarm.js'
 import { combineStates } from '../core/network-check.js'
@@ -15,6 +14,7 @@ import { scheduleAt, parseExpiry, durationMs } from '../core/expiry.js'
 import { NUMBER_RE, PIN_RE, normalizeNumber, normalizePin } from '../core/uri.js'
 import { admitPeer } from '../core/peer-gate.js'
 import { LABEL_MAX, cleanLabel } from '../core/label.js'
+import { cleanFilename, cleanMimeType } from '../core/file-name.js'
 import * as trustStore from '../storage/trust.js'
 
 const { CONSENT } = trustStore
@@ -53,9 +53,17 @@ function validateExpiry(v) {
   if (v === undefined || v === null || v === '') return 'none'
   return typeof v === 'string' && (v === 'none' || v === 'once' || durationMs(v) !== null) ? v : null
 }
-function validateFilename(v) {
-  if (typeof v !== 'string') return 'file'
-  return path.basename(v).slice(0, 255) || 'file'
+// An id of a PIN or contact, as the stores make them (a UUID): text of a sane length, or absent.
+function validId(v) {
+  return v === undefined || v === null || (typeof v === 'string' && v.length > 0 && v.length <= 64)
+}
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
+
+// A file that arrived, as it is kept and told: its name and type only, both cleaned (file-name.js).
+// The body is not kept and not handed on: nothing here shows or saves it.
+function receivedFile(msg) {
+  const mimeType = cleanMimeType(msg.mimeType)
+  return { filename: cleanFilename(msg.filename), ...(mimeType ? { mimeType } : {}) }
 }
 
 // Hello timeouts must not keep a short-lived process (the MCP server, tests) alive.
@@ -181,10 +189,12 @@ export function createApiHandler(ws, { accept = null } = {}) {
 
   // Admit the known device, or say that another one was turned away. null: do not use `conn`.
   function admit(target, entry, conn, peerInfo) {
-    const { peer, rejected, first } = admitPeer({ channelId: entry.channelId, conn, peerInfo })
+    const { peer, rejected, held, first } = admitPeer({ channelId: entry.channelId, conn, peerInfo })
     if (peer) return peer
     // first: no device is known there, and this one did not prove it knows the PIN.
     if (rejected) sendEvent('peer.waiting', { ...target, key: rejected, ...(first ? { first } : {}) })
+    // Turned away without being the one that waits (another does, trust.js): no key to decide about.
+    else if (held) sendEvent('peer.turned_away', { ...target, ...(first ? { first } : {}) })
     if (!entry.conn) sendStatus(target, entry.channelId, 'disconnected')
     return null
   }
@@ -373,8 +383,11 @@ export function createApiHandler(ws, { accept = null } = {}) {
   // `reply` gets the answers meant only for whoever asked (a list, a chat opened), where several
   // UIs share this engine (the web server).
   async function dispatch(msg, { reply = sendEvent } = {}) {
-    if (!msg || typeof msg !== 'object') return
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return
     const { cmd, pinId, content, label, expiry, key, value, type: pinType } = msg
+    // What names a PIN or a contact is text, whatever the page (or anything else that holds the
+    // session) sends: nothing below has to cope with an object or a number in its place.
+    if (typeof cmd !== 'string' || !validId(pinId) || !validId(msg.contactId)) return
 
     switch (cmd) {
       case 'inbox.list':
@@ -511,6 +524,7 @@ export function createApiHandler(ws, { accept = null } = {}) {
       case 'peer.consent': {
         const { contactId, pubKeyHex, expectedKey, consent } = msg
         if (consent !== CONSENT.allowed && consent !== CONSENT.denied) return
+        if (typeof expectedKey !== 'string' || !/^[0-9a-f]{16,64}$/.test(expectedKey)) return null
         const lobbyPin = !contactId && pinsStore.findById(pinId)
         if (lobbyPin?.type === 'lobby') {
           // A page opened later may know the requester by its thread only: the key it was shown.
@@ -521,7 +535,8 @@ export function createApiHandler(ws, { accept = null } = {}) {
           if (peer && consent === CONSENT.denied) sendEvent('lobby.threads', { pinId, data: lobbyThreads(lobbyPin) })
           return peer
         }
-        return setConsent({ pinId: contactId ? undefined : pinId, contactId, pubKeyHex, expectedKey, consent })
+        if (!KEY_RE.test(expectedKey)) return null
+        return setConsent({ pinId: contactId ? undefined : pinId, contactId, expectedKey, consent })
       }
 
       case 'pin.revoke': {
@@ -555,8 +570,9 @@ export function createApiHandler(ws, { accept = null } = {}) {
         break
 
       case 'file.send': {
-        const { mimeType, dataBase64 } = msg
-        const safeFilename = validateFilename(msg.filename)
+        const { dataBase64 } = msg
+        const safeFilename = cleanFilename(msg.filename)
+        const mimeType = cleanMimeType(msg.mimeType) ?? undefined
         const filePin = pinsStore.findById(pinId)
         if (!filePin || !pinsStore.isActive(filePin)) {
           if (filePin) await expirePin(filePin)
@@ -569,7 +585,8 @@ export function createApiHandler(ws, { accept = null } = {}) {
         }
         if (!fileEntry?.conn || !trusted(fileEntry)) break
         // What receivers would drop (receive-limits.js) is not sent.
-        if (typeof dataBase64 !== 'string' || (mimeType != null && (typeof mimeType !== 'string' || mimeType.length > 255))) break
+        if (typeof dataBase64 !== 'string' || !dataBase64 || !BASE64_RE.test(dataBase64)) break
+        if (msg.mimeType != null && mimeType === undefined) break
         const fileFrame = createFileMessage(safeFilename, mimeType, dataBase64)
         if (fileFrame.byteLength > RECEIVE_LIMITS.maxFrameBytes) break
         fileEntry.conn.write(fileFrame)
@@ -577,7 +594,7 @@ export function createApiHandler(ws, { accept = null } = {}) {
         messagesStore.append(filePin.value, {
           from: fileIdentity.number, type: 'file', filename: safeFilename, mimeType, isMine: true
         })
-        sendEvent('file.sent', { pinId, data: { filename: safeFilename, mimeType, isMine: true, timestamp: Date.now() } })
+        sendEvent('file.sent', { pinId, data: { type: 'file', filename: safeFilename, mimeType, isMine: true, timestamp: Date.now() } })
         break
       }
 
@@ -736,20 +753,13 @@ export function createApiHandler(ws, { accept = null } = {}) {
           })
           if (result === 'stored') await consumeOnce(pin)
         } else if (msg.type === 'file' && typeof msg.data === 'string') {
-          messagesStore.append(pin.value, {
-            from: 'peer', type: 'file', filename: msg.filename, mimeType: msg.mimeType, isMine: false
-          })
+          const file = receivedFile(msg)
+          messagesStore.append(pin.value, { from: 'peer', type: 'file', ...file, isMine: false })
           sendEvent('file.received', {
             pinId: pin.id,
             peer,
             claimedName: claimedName(pinSeenKey(pin), peer.key),
-            data: {
-              filename: msg.filename,
-              mimeType: msg.mimeType,
-              dataBase64: msg.data,
-              isMine: false,
-              timestamp: Date.now()
-            }
+            data: { type: 'file', ...file, isMine: false, timestamp: Date.now() }
           })
           await consumeOnce(pin)
         }
@@ -848,20 +858,12 @@ export function createApiHandler(ws, { accept = null } = {}) {
         } else if (msg.type === 'file' && typeof msg.data === 'string') {
           if (!keepFrom()) return
           const shortKey = pubKeyHex.slice(0, 16)
-          messagesStore.append(pin.value, {
-            from: 'peer', type: 'file', filename: msg.filename, mimeType: msg.mimeType,
-            isMine: false, pubKeyHex: shortKey
-          })
+          const file = receivedFile(msg)
+          messagesStore.append(pin.value, { from: 'peer', type: 'file', ...file, isMine: false, pubKeyHex: shortKey })
           sendEvent('lobby.file', {
             pinId: pin.id, pubKeyHex, shortKey, peer,
             claimedName: claimedName(lobbySeenKey(pin, shortKey), pubKeyHex),
-            data: {
-              filename: msg.filename,
-              mimeType: msg.mimeType,
-              dataBase64: msg.data,
-              isMine: false,
-              timestamp: Date.now()
-            }
+            data: { type: 'file', ...file, isMine: false, timestamp: Date.now() }
           })
           await consumeOnce(pin)
         }

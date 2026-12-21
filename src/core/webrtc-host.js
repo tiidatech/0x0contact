@@ -10,6 +10,7 @@ const ICE_SERVERS = [{ urls: 'stun:stun.cloudflare.com:3478' }]
 const MAX_PEERS = 8
 const HANDSHAKE_TIMEOUT_MS = 30_000
 const MAX_RETRY_MS = 60_000
+const CLAIMED_RETRY_MS = 5 * 60_000
 
 // The signaling room for a channel: a hash of its topic, so the signaling
 // service never learns the number or PIN. The web chat page derives the same id.
@@ -28,7 +29,10 @@ export function channelProof (topic, role, handshakeHash) {
   return crypto.createHmac('sha256', topic).update(`0x0-webrtc-v1:${role}`).update(handshakeHash).digest()
 }
 
-// What the signaling service asks the agent to sign to prove it owns the room.
+// What the signaling service asks the agent to sign: proof of the key it joins the room with.
+// A room belongs to nobody (anyone who knows the address can compute its id), so other keys
+// may be in it too. Browsers are told the keys present and pick the one they talked to before,
+// or on a first visit one that proves the PIN (version 2 below); see workers/signal/src/room.ts.
 export function signChallenge (room, nonce, secretKey) {
   // secretKey is libsodium's seed || publicKey; Node signs from the seed (PKCS#8).
   const der = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), secretKey.subarray(0, 32)])
@@ -50,7 +54,7 @@ export function signChallenge (room, nonce, secretKey) {
 export const webChatEnabled = () => process.env.ZX0_WEB_CHAT !== 'off' && !relayUrl()
 
 // `proof`: pinProof(number, pin) of the channel, for version 2 of the page's proof.
-export function startWebHost ({ topic, keyPair, proof, onConnection, signalUrl = SIGNAL_URL, rtc = loadRtc }) {
+export function startWebHost ({ topic, keyPair, proof, onConnection, signalUrl = SIGNAL_URL, rtc = loadRtc, iceServers = ICE_SERVERS, claimedRetryMs = CLAIMED_RETRY_MS }) {
   if (!webChatEnabled()) return { close () {} }
   const room = roomId(topic)
   const peers = new Map() // guest id -> { pc, open, timer }
@@ -73,12 +77,13 @@ export function startWebHost ({ topic, keyPair, proof, onConnection, signalUrl =
     ws.on('error', () => {})
     ws.on('close', (code) => {
       ws = null
-      // 4003: another key claimed this room first (someone else who knows the
-      // number and PIN). Retrying cannot help; rotating the PIN gives a new room.
-      if (code === 4003 && !closed) {
-        console.error(`// web chat is unavailable for this PIN: its room was claimed by another key. rotate the PIN to fix it.`)
+      if (closed) return
+      // 4003 from a signaling service before rooms took several keys: another key claimed this
+      // room first. The current service lets every key in, so keep asking, slowly, and say nothing.
+      if (code === 4003) {
+        retryTimer = setTimeout(connect, claimedRetryMs * (0.5 + Math.random()))
+        return
       }
-      if (closed || code === 4003) return
       // Jitter, so many PINs (or many agents after an outage) do not reconnect in lockstep.
       retryTimer = setTimeout(connect, retryMs * (0.5 + Math.random()))
       retryMs = Math.min(retryMs * 2, MAX_RETRY_MS)
@@ -105,7 +110,7 @@ export function startWebHost ({ topic, keyPair, proof, onConnection, signalUrl =
     let peer = peers.get(from)
     if (!peer) {
       if (data?.sdp?.type !== 'offer' || peers.size >= MAX_PEERS) return
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS })
+      const pc = new RTCPeerConnection({ iceServers })
       peer = { pc, open: false, timer: setTimeout(() => { if (!peers.get(from)?.open) drop(from) }, HANDSHAKE_TIMEOUT_MS) }
       peers.set(from, peer)
       pc.onicecandidate = (event) => {

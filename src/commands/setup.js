@@ -1,3 +1,4 @@
+import { markAgentHome } from '../storage/agent-home.js'
 import chalk from 'chalk'
 import { createRequire } from 'node:module'
 import { buildLegacyUri, buildWebChatUrl } from '../core/uri.js'
@@ -55,6 +56,8 @@ export async function cmdSetup({ label = '', expires, once, json = false } = {})
     process.exit(1)
   }
   const { identity, created } = identityStore.loadOrCreate()
+  // A number made here was made by whoever sets up an agent: the folder is that agent's own.
+  if (created) markAgentHome()
   const pin = createPin({ label, expires, once })
   const address = ownAddress(identity.number, pin.value)
   const webChat = webChatEnabled() ? buildWebChatUrl(identity.number, pin.value) : null

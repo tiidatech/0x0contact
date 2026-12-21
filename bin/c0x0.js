@@ -3,6 +3,7 @@ import { InvalidArgumentError, program } from 'commander'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import { applySafeModeEnv, SAFE_SUMMARY } from '../src/core/safe-mode.js'
+import { processTitle } from '../src/core/process-title.js'
 
 const { version } = createRequire(import.meta.url)('../package.json')
 
@@ -21,7 +22,15 @@ program
     const { home } = program.opts()
     if (home) process.env.ZX0_HOME = home
     if (command.opts().safe) applySafeModeEnv()
+    hideArguments(command, home)
   })
+
+// Every user of this machine can read a process's command line (`ps`), and an address, a PIN or a
+// message may be in it. From here on it shows the command's name, the flags that say how it runs
+// and --home, which is no secret (core/process-title.js).
+function hideArguments(command, home) {
+  try { process.title = processTitle(command, { home }) } catch {}
+}
 
 program
   .command('init')
@@ -130,15 +139,45 @@ program
     await chat(t.number, t.pin)
   })
 
+// All of stdin as text, up to `max` bytes (more is cut: the message is refused as too long then).
+async function readStdin(max = 1024 * 1024) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of process.stdin) {
+    if (size < max) chunks.push(chunk)
+    size += chunk.length
+  }
+  return Buffer.concat(chunks).subarray(0, max).toString('utf8')
+}
+
+// With --stdin the message is never an argument: stdin is the message, for `send --stdin <address>`
+// and `send --stdin <number> <pin>`; with no address given, the first line of stdin is the address
+// and the rest is the message. One line break at the end (as `echo` adds) is not part of it.
+async function sendArguments([to, second, third], opts, command) {
+  if (!opts.stdin) {
+    if (to === undefined) command.error("error: missing required argument 'address-or-number'")
+    if (second === undefined) command.error("error: missing required argument 'pin-or-message'")
+    return [to, second, third]
+  }
+  if (third !== undefined) return [undefined]
+  const text = (await readStdin()).replace(/\r?\n$/, '')
+  if (to !== undefined) return second === undefined ? [to, text] : [to, second, text]
+  const end = text.indexOf('\n')
+  return end === -1 ? [text.trim(), ''] : [text.slice(0, end).trim(), text.slice(end + 1)]
+}
+
 const send = cmd('send', 'cmdSend')
 program
-  .command('send <address-or-number> <pin-or-message> [message]')
+  .command('send [address-or-number] [pin-or-message] [message]')
   .description('send a single message and exit')
   .option('--json', 'end with one JSON result on stdout (what arrives meanwhile: a JSON line each; the // lines go to stderr)')
   .option('--redact', 'with --json: the address as a short tag, so the output can be kept in logs')
-  .addHelpText('after', '\na message that starts with - goes after --:\n  c0x0 send <address> -- "-1 from me"')
-  .action(async (to, second, third, opts) => {
+  .option('--stdin', 'read the message from stdin instead of the command line; with no address given, the first line of stdin is the address')
+  .addHelpText('after', '\na message that starts with - goes after --:\n  c0x0 send <address> -- "-1 from me"\n\nto keep the message (and the address) out of the command line, which other users of this machine can read:\n  c0x0 send --stdin <address> < message.txt\n  printf \'%s\\n%s\' "$ADDRESS" "$MESSAGE" | c0x0 send --stdin')
+  .action(async (first, second, third, opts, command) => {
     if (onlyWithJson(opts)) return
+    const [to, ...rest] = await sendArguments([first, second, third], opts, command)
+    ;[second, third] = rest
     const t = await target([to, second, third], true)
     if (!t) {
       usage('send <address> <message> or send <number> <pin> <message>', opts.json ? process.stderr : process.stdout)
@@ -230,7 +269,7 @@ program
   .command('mcp')
   .description('run as an MCP server over stdio (any MCP client), or over HTTP for an AI that runs elsewhere')
   .option('--safe', `Agent Safe Mode: ${SAFE_SUMMARY}; and --owner-approves`)
-  .option('--owner-approves', 'only you let someone in (c0x0 devices, approve, web): the AI cannot allow a device, make a public PIN or answer a requester you did not let in. default with --safe; ZX0_OWNER_APPROVES=off turns it off there')
+  .option('--owner-approves', 'only you let someone in (c0x0 devices, approve, web): the AI cannot allow a device, make a public PIN or answer a requester you did not let in. default with --safe (ZX0_OWNER_APPROVES=off turns it off there), and with --http from the next version')
   .option('--http [port]', 'serve an AI that runs elsewhere (cloud, sandbox) from this machine; default port 8790', parsePort)
   .option('--url <https-url>', 'with --http: the public HTTPS address in front of it, to print the full connector URL')
   .option('--new-token', 'with --http: replace the password in the connector URL')
@@ -247,10 +286,10 @@ program
 const web = cmd('web', 'cmdWeb')
 program
   .command('web')
-  .description('start browser UI (localhost)')
+  .description('start browser UI (this machine, 127.0.0.1)')
   .option('-p, --port <port>', 'port number', '3000')
   .option('--no-open', 'do not open browser automatically')
-  .option('--lan', 'expose to local network (mobile access)')
+  .option('--lan', 'also for other devices on your home network or your Tailscale network (plain HTTP: trusted networks only). new links: enter, or kill -USR1 <pid>')
   .action((opts) => web({ port: opts.port, noOpen: !opts.open, lan: !!opts.lan }))
 
 // contact subcommands

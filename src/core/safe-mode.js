@@ -13,14 +13,31 @@ export const SAFE_SUMMARY = `PINs expire after ${SAFE.defaultExpiry} unless you 
 
 // Owner approves (`c0x0 mcp --owner-approves`, ZX0_OWNER_APPROVES=on, and the default with --safe):
 // what lets someone in is left to the owner (`c0x0 devices`, `c0x0 approve`, `c0x0 web`), never to
-// the AI, whom a stranger's message may try to talk into it. The flag wins over the variable;
-// ZX0_OWNER_APPROVES=off turns the --safe default off.
+// the AI, whom a stranger's message may try to talk into it.
+// The flag wins over the variable; ZX0_OWNER_APPROVES=off turns the --safe default off.
+// With --http it is not the default yet: an AI that answers on public PINs from elsewhere would
+// stop working without a word. It becomes the default there in the next version, which
+// ownerApprovesNotice says at start; ZX0_OWNER_APPROVES=off already keeps today's behaviour then.
+const OWNER_ON = /^(on|1|yes|true)$/
+const OWNER_OFF = /^(off|0|no|false)$/
+
 export function ownerApproves({ flag = false, safe = false, env = process.env } = {}) {
   if (flag) return true
   const setting = String(env.ZX0_OWNER_APPROVES ?? '').toLowerCase()
-  if (/^(on|1|yes|true)$/.test(setting)) return true
-  if (/^(off|0|no|false)$/.test(setting)) return false
+  if (OWNER_ON.test(setting)) return true
+  if (OWNER_OFF.test(setting)) return false
   return safe
+}
+
+// What `mcp --http` says once on stderr when nothing chose either way (no --safe, no
+// --owner-approves, ZX0_OWNER_APPROVES neither on nor off); null otherwise.
+export function ownerApprovesNotice({ flag = false, safe = false, remote = false, env = process.env } = {}) {
+  if (!remote || flag || safe) return null
+  const setting = String(env.ZX0_OWNER_APPROVES ?? '').toLowerCase()
+  if (OWNER_ON.test(setting) || OWNER_OFF.test(setting)) return null
+  return '// notice: from the next version, mcp --http turns --owner-approves on by default: the AI can then no longer ' +
+    'allow a waiting device, make a public PIN or answer a public PIN\'s requester you have not let in. ' +
+    'to have that now: --owner-approves (or ZX0_OWNER_APPROVES=on). to keep today\'s behaviour after the update: ZX0_OWNER_APPROVES=off'
 }
 
 // Runs before any storage module loads, so the switches below take effect.

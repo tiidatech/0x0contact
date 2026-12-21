@@ -1,3 +1,13 @@
+/* Share Tech Mono (latin, 400) from @fontsource/share-tech-mono 5.3.1, SIL Open Font License 1.1
+   (fonts/share-tech-mono-OFL.txt). Served by this page itself: nothing is loaded from outside. */
+@font-face {
+  font-family: 'Share Tech Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(/fonts/share-tech-mono-latin-400-normal.woff2) format('woff2');
+}
+
 /* ===== TOKENS ===== */
 :root {
   --bg:           #000000;
@@ -8,8 +18,9 @@
   --text-sec:     #aaaaaa;
   --text:         #ffffff;
   --page-bg:      #0a0a0a;
-  --mono: 'Share Tech Mono', monospace;
-  --sans: 'Noto Sans JP', sans-serif;
+  /* Noto Sans JP is used where the device has it; otherwise its own Japanese font. */
+  --mono: 'Share Tech Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace;
+  --sans: 'Noto Sans JP', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Noto Sans CJK JP', system-ui, sans-serif;
 }
 :root.light {
   --bg:           #ffffff;

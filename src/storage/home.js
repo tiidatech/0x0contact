@@ -22,13 +22,30 @@ export const DATA_DIR = process.env.ZX0_HOME
 export const dataPath = (...parts) => path.join(DATA_DIR, ...parts)
 
 // Directories 0700 and files 0600 where the OS supports it (see /permissions.json).
+// One that exists already (made by an older version, by hand, or restored from a copy) is closed
+// to group and others too: `mode` only counts when something is created.
 export function ensurePrivateDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  else tighten(dir, 0o700)
 }
 
 export function appendPrivate(file, line) {
   ensurePrivateDir(path.dirname(file))
+  tighten(file, 0o600)
   fs.appendFileSync(file, line + '\n', { mode: 0o600 })
+}
+
+// Takes access away from group and others, once per path and process, and only from what this
+// user owns. Nothing is said when it cannot be done (another owner, a file system without modes).
+const tightened = new Set()
+function tighten(target, mode) {
+  if (tightened.has(target) || typeof process.getuid !== 'function') return
+  try {
+    const stat = fs.statSync(target)
+    tightened.add(target)
+    if (tightened.size > 5000) tightened.clear()
+    if (stat.uid === process.getuid() && (stat.mode & 0o077) !== 0) fs.chmodSync(target, mode)
+  } catch {} // not there yet: it is created with the right mode
 }
 
 // Replaces a file whole through a rename, so that another process reading it at the same time

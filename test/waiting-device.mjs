@@ -104,6 +104,24 @@ try {
     const ann = await device(topic, { text: 'hi from ann', proof: pinProof(number, pin) })
     const first = await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
     assert.deepStrictEqual(first.messages.map(m => [m.content, m.sender.key, m.sender.consent]), [['hi from ann', ann.key, 'allowed']])
+    // The device this PIN belongs to: said as that, not as a checked identity (the old name stays for now).
+    assert.strictEqual(first.messages[0].sender.known_device, true)
+    assert.strictEqual(first.messages[0].sender.identity_verified, true)
+    assert.match(agent.client.getInstructions(), /known_device is true when it is the device this address belongs to/)
+    assert.match(agent.client.getInstructions(), /nobody's identity is checked/)
+
+    // A file from the known device: the agent gets its name, cleaned, and never its content.
+    ann.live.write(JSON.stringify({ version: '1', type: 'file', filename: '../../.ssh/photo\u202egpj.exe', mimeType: 'text/html; charset=x', data: 'U0VDUkVULUZJTEUtQk9EWQ==', timestamp: Date.now() }))
+    const withFile = await ok(agent, 'wait_for_message', { pin, timeout_seconds: 30 })
+    assert.strictEqual(withFile.messages.length, 1)
+    assert.strictEqual(withFile.messages[0].file, 'photogpj.exe')
+    assert.strictEqual(withFile.messages[0].content, undefined)
+    assert.doesNotMatch(JSON.stringify(withFile), /U0VDUkVU|SECRET-FILE-BODY|\.ssh|text\/html/)
+    const kept = await ok(agent, 'read_messages', { pin })
+    assert.deepStrictEqual(kept.messages.filter(m => m.file).map(m => m.file), ['photogpj.exe'])
+    assert.doesNotMatch(JSON.stringify(kept), /U0VDUkVU|\.ssh/)
+    const stored = fs.readFileSync(path.join(agent.home, '.0x0', 'messages', hashPin(pin), 'log.jsonl'), 'utf8')
+    assert.doesNotMatch(stored, /U0VDUkVU|\.ssh|text\/html/, 'neither the body nor the folder is kept')
 
     const waiting = ok(agent, 'wait_for_message', { pin, timeout_seconds: 40 })
     const other = await device(topic)

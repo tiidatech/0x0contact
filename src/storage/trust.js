@@ -3,10 +3,11 @@ import { damagedFileError, dataPath, withFileLock, writePrivateAtomic } from './
 
 // Pinned peer keys and consent per channel (trust on first use; docs/adr/0012).
 // channelId is the channel topic in hex; public PIN requesters get `${topic}:${key}`.
-// A record is { key, consent, pinnedAt, how?, rejected?: { key, at }, denied?: [key, …] }:
+// A record is { key, consent, pinnedAt, how?, rejected?: { key, at, proven? }, denied?: [key, …] }:
 // `how` the device was let in: 'proof' (it proved it knows a long PIN), 'tofu-short' (the first on
 // a short PIN, directly: unverified), 'owner' (the user allowed it); none on records from before.
-// `rejected` is the latest other device that was turned away and waits for a decision,
+// `rejected` is the other device that was turned away and waits for a decision ({ key, at,
+// proven? }: the latest, see check for which one keeps the place),
 // `denied` are devices the user decided to keep out. A record without `key` has no known device yet.
 // Several processes of one home (listen, mcp, web next to send, chat, pipe, approve) share this
 // file, so every change reads it fresh and writes it back in one transaction under the file's
@@ -58,11 +59,25 @@ const transaction = fn => withFileLock(FILE, () => fn(readDisk()))
 // pinned one is remembered as waiting for a decision, unless it was denied. With `pin: false`
 // a first device waits too; `how` is kept with a first device that is pinned. Returns also the
 // `how` of the device let in, and `first` (no device known yet) for one that waits.
-export function check(channelId, key, firstConsent, { pin = true, how } = {}) {
-  return transaction(records => checkIn(records, channelId, key, firstConsent, pin, how))
+// `proven`: the device proved that it knows a long PIN. Among devices that wait, one that did
+// keeps the place against one that did not, and one that did not keeps it for WAITING_HOLD_MS
+// against another that did not (`held: true` then: this key was not remembered). So someone who
+// only has the address and keeps coming with new keys cannot push out the person's new device,
+// and does not cause a write to disk each time.
+export function check(channelId, key, firstConsent, { pin = true, how, proven = false } = {}) {
+  return transaction(records => checkIn(records, channelId, key, firstConsent, pin, how, proven))
 }
 
-function checkIn(records, channelId, key, firstConsent, pin, how) {
+// How long a waiting device that did not prove the PIN keeps the place against another such one.
+// As long as a device turned away is banned (peer-gate.js), so one that tries again gets in line.
+export const WAITING_HOLD_MS = testMs('ZX0_TEST_WAITING_HOLD_MS') ?? 60_000
+
+function testMs(name) {
+  const value = process.env[name]
+  return value !== undefined && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null
+}
+
+function checkIn(records, channelId, key, firstConsent, pin, how, proven) {
   const record = records[channelId] ?? {}
   if (!record.key && pin && !record.denied?.includes(key)) {
     records[channelId] = { key, consent: firstConsent, pinnedAt: Date.now(), ...(how ? { how } : {}), ...(record.denied ? { denied: record.denied } : {}) }
@@ -87,10 +102,23 @@ function checkIn(records, channelId, key, firstConsent, pin, how) {
   }
   if (record.denied?.includes(key)) return { consent: CONSENT.denied, keyChanged: true }
   const first = !record.key
-  record.rejected = { key, at: Date.now() }
+  const result = { consent: CONSENT.unknown, keyChanged: true, ...(first ? { first } : {}) }
+  const held = record.rejected
+  const now = Date.now()
+  const recent = held && Number.isFinite(held.at) && now - held.at >= 0 && now - held.at < WAITING_HOLD_MS
+  if (held?.key === key) {
+    // The same device again: written only when there is something new to keep.
+    if ((proven && !held.proven) || !recent) {
+      record.rejected = { key, at: now, ...(proven || held.proven ? { proven: true } : {}) }
+      writeDisk(records)
+    }
+    return result
+  }
+  if (held && !proven && (held.proven || recent)) return { ...result, held: true }
+  record.rejected = { key, at: now, ...(proven ? { proven: true } : {}) }
   records[channelId] = record
   writeDisk(records)
-  return { consent: CONSENT.unknown, keyChanged: true, ...(first ? { first } : {}) }
+  return result
 }
 
 // The latest device turned away on a channel and not decided about yet: { key, at, first } or

@@ -5,6 +5,7 @@
 
 import assert from 'assert'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
@@ -193,6 +194,52 @@ await test('a second receiver on the same home is refused with one line', () => 
     const run = spawnSync(process.execPath, [CLI, ...args], { env, input: '', encoding: 'utf8', timeout: 30_000 })
     assert.strictEqual(run.status, 1, args.join(' '))
     assert.match(run.stdout + run.stderr, busy, args.join(' '))
+  }
+})
+
+await test('an agent without --safe on a folder that holds someone\'s PINs says so on stderr; its own folder does not', () => {
+  const dir = name => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `0x0-mcp-${name}-`)); made.push(d); return d }
+  const made = []
+  const warning = /^\/\/ warning: this agent can read and answer every PIN and chat kept in .*\.0x0, your own included\. to give it a number of its own instead: c0x0 mcp --safe --home ~\/\.0x0-agents\/<name>/m
+  const run = (home, args, extra = {}) => {
+    const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ZX0_WEB_CHAT: 'off', ...extra }
+    if (!('ZX0_HOME' in extra)) delete env.ZX0_HOME
+    return spawnSync(process.execPath, [CLI, ...args], { env, input: '', encoding: 'utf8', timeout: 30_000 })
+  }
+  try {
+    // A person's own folder: `init` and a PIN made by hand.
+    const person = dir('person')
+    run(person, ['init'])
+    run(person, ['pin', 'new', '--label', 'family'])
+    const plain = run(person, ['mcp'])
+    assert.match(plain.stderr, warning)
+    assert.strictEqual(plain.stdout, '', 'stdout stays the protocol\'s')
+    assert.match(run(person, ['mcp']).stderr, warning, 'every time, until it is settled')
+    assert.doesNotMatch(run(person, ['mcp', '--safe']).stderr, /warning/)
+    assert.doesNotMatch(run(person, ['--home', path.join(person, '.0x0'), 'mcp']).stderr, /warning/, 'a folder chosen with --home')
+    assert.doesNotMatch(run(person, ['mcp'], { ZX0_HOME: path.join(person, '.0x0') }).stderr, /warning/)
+    assert.ok(!fs.existsSync(path.join(person, '.0x0', 'agent-home')), 'a person\'s folder is never marked')
+    fs.writeFileSync(path.join(person, '.0x0', 'agent-home'), '')
+    assert.doesNotMatch(run(person, ['mcp']).stderr, /warning/, 'marked by hand as the agent\'s')
+
+    // A folder an agent started from nothing, with `mcp` or with `setup`: its own, also once it has PINs.
+    const fresh = dir('fresh')
+    assert.doesNotMatch(run(fresh, ['mcp']).stderr, /warning/)
+    assert.ok(fs.existsSync(path.join(fresh, '.0x0', 'agent-home')))
+    run(fresh, ['pin', 'new'])
+    assert.doesNotMatch(run(fresh, ['mcp']).stderr, /warning/)
+    const viaSetup = dir('setup')
+    run(viaSetup, ['setup', '--label', 'bot'])
+    assert.ok(fs.existsSync(path.join(viaSetup, '.0x0', 'agent-home')))
+    assert.doesNotMatch(run(viaSetup, ['mcp']).stderr, /warning/)
+    // `setup` on a number that was there before marks nothing.
+    const later = dir('later')
+    run(later, ['init'])
+    run(later, ['setup'])
+    assert.ok(!fs.existsSync(path.join(later, '.0x0', 'agent-home')))
+    assert.match(run(later, ['mcp']).stderr, warning)
+  } finally {
+    for (const d of made) fs.rmSync(d, { recursive: true, force: true })
   }
 })
 

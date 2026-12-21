@@ -1,14 +1,19 @@
+import fs from 'fs'
 import { format } from 'util'
 import net from 'net'
 import { createRequire } from 'node:module'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import * as identityStore from '../storage/identity.js'
+import * as pinsStore from '../storage/pins.js'
+import * as contactsStore from '../storage/contacts.js'
+import { DATA_DIR, dataPath } from '../storage/home.js'
+import { AGENT_HOME_MARK, isAgentHome, markAgentHome } from '../storage/agent-home.js'
 import { createMcpAgent } from '../mcp/server.js'
 import { DEFAULT_PORT, startMcpHttp } from '../mcp/http.js'
 import { urlToken } from '../storage/url-token.js'
 import * as receiverLock from '../storage/receiver-lock.js'
 import { checkConnectFiles } from '../storage/connect-files.js'
-import { ownerApproves } from '../core/safe-mode.js'
+import { ownerApproves, ownerApprovesNotice } from '../core/safe-mode.js'
 
 const mcpToken = urlToken('mcp')
 
@@ -28,14 +33,40 @@ export function stopper(stopFirst, shutdown) {
   return stop
 }
 
+// The one line said (on stderr) when an agent is started without --safe on the usual folder (no
+// --home, no ZX0_HOME) and that folder already holds PINs, contacts or chats without being marked
+// as an agent's own (storage/agent-home.js): most likely a person's. null when there is nothing
+// to say. Asked before the number is made: a folder with nothing in it becomes the agent's.
+export function sharedDataWarning({ safe = false, env = process.env } = {}) {
+  if (safe || env.ZX0_HOME || isAgentHome()) return null
+  let used = true // a folder that cannot be read counts as in use
+  try {
+    const chats = [dataPath('messages'), dataPath('contact-messages')]
+    used = pinsStore.loadAll().length > 0 || contactsStore.loadAll().length > 0 ||
+      chats.some(dir => fs.existsSync(dir) && fs.readdirSync(dir).length > 0)
+  } catch {}
+  if (!used) {
+    markAgentHome()
+    return null
+  }
+  return `// warning: this agent can read and answer every PIN and chat kept in ${DATA_DIR}, your own included. ` +
+    'to give it a number of its own instead: c0x0 mcp --safe --home ~/.0x0-agents/<name>' +
+    ` (if this folder is the agent's own, an empty file named ${AGENT_HOME_MARK} in it ends this warning)`
+}
+
 export async function cmdMcp({ safe = false, http, url, newToken = false, ownerApproves: ownerFlag = false } = {}) {
   const owner = ownerApproves({ flag: ownerFlag, safe })
-  if (http !== undefined) return serveHttp({ safe, owner, port: http === true ? undefined : http, url, newToken })
+  const notice = ownerApprovesNotice({ flag: ownerFlag, safe, remote: http !== undefined })
+  if (http !== undefined) return serveHttp({ safe, owner, notice, port: http === true ? undefined : http, url, newToken })
   if (url || newToken) exitWith('// --url and --new-token go with --http')
 
   // stdout carries the MCP protocol; anything else written there would corrupt it.
   const toStderr = (...args) => process.stderr.write(format(...args) + '\n')
   console.log = console.info = console.warn = console.debug = toStderr
+
+  // stderr only: stdout is the MCP channel.
+  const warning = sharedDataWarning({ safe })
+  if (warning) process.stderr.write(warning + '\n')
 
   // An agent should be reachable without a separate setup step.
   identityStore.loadOrCreate()
@@ -55,8 +86,10 @@ export async function cmdMcp({ safe = false, http, url, newToken = false, ownerA
 }
 
 // For an AI that runs somewhere else: 0x0 stays on this machine, the AI connects to it over HTTPS.
-async function serveHttp({ safe, owner, port = DEFAULT_PORT, url, newToken }) {
+async function serveHttp({ safe, owner, notice = null, port = DEFAULT_PORT, url, newToken }) {
   const base = url && publicBase(url)
+  const warning = sharedDataWarning({ safe })
+  if (warning) console.error(warning)
   identityStore.loadOrCreate()
   checkConnectFiles()
   // A running server reads the password on each request: --new-token replaces it for that one too.
@@ -86,8 +119,11 @@ async function serveHttp({ safe, owner, port = DEFAULT_PORT, url, newToken }) {
   if (!base) console.log('// to let an AI elsewhere in, put an HTTPS address in front of it: https://0x0.contact/doc#remote')
   console.log('// connector URL. it is a password: whoever has it can read and send your messages')
   console.log(`${base ?? local}/mcp/${token}`)
+  // A header is not written to the logs of proxies and tunnels as an address is.
+  console.log(`// better, where the AI's settings take a header: the URL ${base ?? local}/mcp with "Authorization: Bearer <password>" (the password is what follows /mcp/ above)`)
   if (!safe) console.log('// without --safe, that includes stored history')
   if (owner) console.log('// only you let a new device in: c0x0 devices')
+  if (notice) console.error(notice)
   console.log('// new URL, old one stops working: --new-token. ctrl+c to stop')
   await agent.start()
 }

@@ -246,6 +246,27 @@ try {
     }
   })
 
+  await test('mcp: the inbox is bounded outside Safe Mode too; what does not fit is not acknowledged and arrives later', async () => {
+    const agent = await startAgent('inbox', { home: path.join(root, 'inbox-home'), env: { ...env, ZX0_TEST_MAX_INBOX: '5' } })
+    try {
+      const pin = await agent.call('create_pin', {})
+      const [num, value] = addressOf(pin.address)
+      const peer = await rawPeer(num, value)
+      for (let i = 0; i < 8; i++) peer.conn.write(frame({ id: id('inbox', i), content: `m${i}` }))
+      await waitFor(() => peer.acks.length >= 5, 10_000)
+      await sleep(1500)
+      assert.deepEqual(peer.acks, [0, 1, 2, 3, 4].map(i => id('inbox', i)))
+      assert.deepEqual((await agent.call('check_inbox', {})).messages.map(m => m.content), ['m0', 'm1', 'm2', 'm3', 'm4'])
+      // The sender still has the rest (never acknowledged) and sends it again: now there is room.
+      for (let i = 5; i < 8; i++) peer.conn.write(frame({ id: id('inbox', i), content: `m${i}` }))
+      await waitFor(() => peer.acks.length >= 8, 10_000)
+      assert.deepEqual((await agent.call('check_inbox', {})).messages.map(m => m.content), ['m5', 'm6', 'm7'])
+      peer.conn.destroy()
+    } finally {
+      await agent.stop()
+    }
+  })
+
   await test('mcp --safe: messages past the rate limit are not acknowledged', async () => {
     const agent = await startAgent('safe', { home: path.join(root, 'safe-home'), args: ['--safe'], env })
     try {

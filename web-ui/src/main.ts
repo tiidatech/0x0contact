@@ -10,7 +10,7 @@ interface PinEntry {
   expiresAt: number | null
   messageCount: number
   unread: number
-  latest: { content: string; timestamp: number; isMine: boolean } | null
+  latest: Message | null
   type?: string
 }
 
@@ -22,13 +22,16 @@ interface Contact {
   createdAt: number
   messageCount: number
   unread: number
-  latest: { content: string; timestamp: number; isMine: boolean } | null
+  latest: Message | null
 }
 
 interface Message {
   id?: string
   localId?: string
-  content: string
+  // Absent for a file: that one has a name instead.
+  content?: string
+  type?: string
+  filename?: string
   isMine: boolean
   timestamp: number
   from?: string
@@ -44,6 +47,8 @@ interface PeerInfo {
 
 interface State {
   number: string
+  // The version of the c0x0 that serves this page, for the command an agent is set up with.
+  version: string
   // Public relays are on here: our addresses carry the mark (core/uri.js).
   relays?: boolean
   inbox: PinEntry[]
@@ -72,6 +77,7 @@ const MAX_MESSAGE_LENGTH = 65536
 
 const state: State = {
   number: '',
+  version: '',
   inbox: [],
   contacts: [],
   activePin: null,
@@ -178,7 +184,7 @@ function buildRequestsItem(pin: PinEntry) {
     : '(waiting)'
 
   return `
-    <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-pin-id="${pin.id}">
+    <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-pin-id="${escapeHtml(pin.id)}">
       <div class="peer-dot"></div>
       <div class="inbox-pin" title="${escapeHtml(pin.value)}">${escapeHtml(pin.value)}</div>
       <div class="inbox-info">
@@ -196,12 +202,10 @@ function buildInboxItem(pin: PinEntry) {
   const isActive = state.activePin?.id === pin.id && state.screen === 'chat'
   const status = state.peerStatus[pin.id] || 'disconnected'
   const time = pin.latest ? formatTime(pin.latest.timestamp) : ''
-  const preview = pin.latest
-    ? pin.latest.content.slice(0, 35) + (pin.latest.content.length > 35 ? '…' : '')
-    : '(no messages)'
+  const preview = previewText(pin.latest, 35)
 
   return `
-    <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-pin-id="${pin.id}">
+    <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-pin-id="${escapeHtml(pin.id)}">
       <div class="peer-dot ${status === 'connected' ? 'connected' : ''}"></div>
       <div class="inbox-pin" title="${escapeHtml(pin.value)}">${escapeHtml(pin.value)}</div>
       <div class="inbox-info">
@@ -220,12 +224,10 @@ function buildContactItem(c: Contact) {
   const isActive = state.activeContact?.id === c.id && state.screen === 'chat'
   const status = state.peerStatus[c.id] || 'disconnected'
   const time = c.latest ? formatTime(c.latest.timestamp) : ''
-  const preview = c.latest
-    ? c.latest.content.slice(0, 35) + (c.latest.content.length > 35 ? '…' : '')
-    : '(no messages)'
+  const preview = previewText(c.latest, 35)
 
   return `
-    <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-contact-id="${c.id}">
+    <button type="button" class="inbox-item ${isActive ? 'active' : ''}" data-contact-id="${escapeHtml(c.id)}">
       <div class="peer-dot ${status === 'connected' ? 'connected' : ''}"></div>
       <div class="inbox-pin" title="${escapeHtml(c.theirPin)}">${escapeHtml(c.theirPin)}</div>
       <div class="inbox-info">
@@ -373,8 +375,8 @@ function buildMessage(msg: Message) {
   }
 
   return `
-    <div class="msg ${cls}" data-local-id="${msg.localId || ''}">
-      <div class="msg-bubble">${escapeHtml(msg.content || '')}</div>
+    <div class="msg ${cls}" data-local-id="${escapeHtml(msg.localId || '')}">
+      <div class="msg-bubble">${escapeHtml(messageText(msg))}</div>
       <div class="msg-time">${time}${statusHtml}</div>
     </div>
   `
@@ -488,8 +490,8 @@ function buildPinMenu() {
       <div class="menu-section-label">// integrations</div>
       <div class="menu-item" id="menu-agent-export">
         <div>
-          <div class="menu-item-label">let an AI agent answer</div>
-          <div class="menu-item-sub">set up the 0x0 MCP server in Claude Code, Codex or another client</div>
+          <div class="menu-item-label">set up an AI agent</div>
+          <div class="menu-item-sub">give Claude Code, Codex or another agent a number of its own</div>
         </div>
         <div class="menu-item-arrow">›</div>
       </div>
@@ -523,7 +525,7 @@ function buildRequests() {
           <div class="menu-item request-thread-item" data-pubkey="${escapeHtml(t.pubKeyHex)}">
             <div>
               <div class="menu-item-label" style="font-family:var(--mono); font-size:12px">${escapeHtml(t.shortKey)}…</div>
-              <div class="menu-item-sub">${t.latest ? escapeHtml(t.latest.content?.slice(0, 40) || '') : '(no messages)'}</div>
+              <div class="menu-item-sub">${escapeHtml(previewText(t.latest, 40))}</div>
             </div>
             <div class="inbox-badge" data-count="${t.count}">${t.count || ''}</div>
           </div>
@@ -562,11 +564,19 @@ function buildRequestChat() {
   `
 }
 
+// What to register in an agent's client: this very version (not whatever is newest that day),
+// with a number and a folder of its own (--home) and the careful settings (--safe), so the agent
+// never sees this number's PINs or chats.
+function agentCommand() {
+  const pkg = state.version ? `@0x0contact/c0x0@${state.version}` : '@0x0contact/c0x0'
+  return `npx -y ${pkg} mcp --safe --home ~/.0x0-agents/agent`
+}
+
 function buildAgentExport() {
   const pin = state.activePin!
-  const server = 'npx -y @0x0contact/c0x0@latest mcp'
+  const server = agentCommand()
   const lines = [
-    `# any MCP client: run this as a stdio server`,
+    `# any agent client: register this command`,
     server,
     ``,
     `# Claude Code`,
@@ -584,8 +594,9 @@ function buildAgentExport() {
       </div>
       <div class="agent-export-body">
         <div class="agent-export-desc">
-          Register the 0x0 MCP server in your agent's client. The agent then reads and
-          answers messages on this number, including this PIN. On native Windows, put
+          Register 0x0 in your agent's client. The agent gets a number of its own, kept in
+          its own folder: it cannot see your PINs or read your chats. Use one folder name
+          per agent (change <code>agent</code> at the end). On native Windows, put
           <code>cmd /c</code> before <code>npx</code>.
         </div>
         <div class="agent-config-block">
@@ -595,7 +606,9 @@ function buildAgentExport() {
         <div class="agent-export-hint">
           <div>// good to know</div>
           <div style="margin-top:8px;font-size:0.78rem;color:var(--text-muted)">
-            Run either this window or the agent, not both: they share this number.<br>
+            To talk with the agent, ask it for its address and connect to it from here.<br>
+            Do not leave out <code>--safe --home</code>: without them the agent could read
+            and answer everything on your own number.<br>
             Guide: <a href="https://0x0.contact/skill.md" target="_blank" rel="noreferrer" style="color:inherit">0x0.contact/skill.md</a>
           </div>
         </div>
@@ -942,8 +955,9 @@ function tooLong(content: string) {
 
 // ===== WebSocket Events =====
 ws.on('init', (msg: unknown) => {
-  const m = msg as { data: { number: string; relays?: boolean; inbox: PinEntry[]; contacts: Contact[]; prefs: { theme: string } } }
+  const m = msg as { data: { number: string; version?: string; relays?: boolean; inbox: PinEntry[]; contacts: Contact[]; prefs: { theme: string } } }
   state.number = m.data.number
+  state.version = typeof m.data.version === 'string' && /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(m.data.version) ? m.data.version : ''
   state.relays = !!m.data.relays
   state.inbox = m.data.inbox
   state.contacts = m.data.contacts || []
@@ -1006,29 +1020,34 @@ ws.on('contact.messages.list', (msg: unknown) => {
   renderIfActiveContact(m.contactId, true)
 })
 
-ws.on('message.received', (msg: unknown) => {
+// A message, or a file (shown by its name), received on one of my PINs.
+function receivedOnPin(msg: unknown) {
   const m = msg as { pinId: string; data: Message }
+  const data = shownMessage(m.data)
   if (!state.messages[m.pinId]) state.messages[m.pinId] = []
-  state.messages[m.pinId].push(m.data)
+  state.messages[m.pinId].push(data)
 
   const pin = state.inbox.find(p => p.id === m.pinId)
   if (pin) {
     pin.unread++
-    pin.latest = m.data
+    pin.latest = data
   }
 
   renderIfActivePin(m.pinId, true)
-})
+}
+ws.on('message.received', receivedOnPin)
+ws.on('file.received', receivedOnPin)
 
 ws.on('contact.message.received', (msg: unknown) => {
   const m = msg as { contactId: string; data: Message }
+  const data = shownMessage(m.data)
   if (!state.contactMessages[m.contactId]) state.contactMessages[m.contactId] = []
-  state.contactMessages[m.contactId].push(m.data)
+  state.contactMessages[m.contactId].push(data)
 
   const contact = state.contacts.find(c => c.id === m.contactId)
   if (contact) {
     contact.unread++
-    contact.latest = m.data
+    contact.latest = data
   }
 
   renderIfActiveContact(m.contactId, true)
@@ -1132,14 +1151,16 @@ ws.on('lobby.thread.messages', (msg: unknown) => {
   }
 })
 
-ws.on('lobby.message', (msg: unknown) => {
+function receivedOnPublicPin(msg: unknown) {
   const m = msg as { pinId: string; pubKeyHex: string; shortKey: string; data: Message }
+  if (typeof m.pubKeyHex !== 'string' || typeof m.shortKey !== 'string') return
+  const data = shownMessage(m.data)
   const key = m.pinId + ':' + m.shortKey
   const msgs = state.messages[key] || []
-  msgs.push({ ...m.data, id: String(Date.now()) })
+  msgs.push({ ...data, id: String(Date.now()) })
   state.messages[key] = msgs
   const t = lobbyThread(m.pinId, m.pubKeyHex)
-  t.latest = m.data; t.count++
+  t.latest = data; t.count++
   if (state.screen === 'requestChat' && state.activePin?.id === m.pinId && state.activeLobbyKey?.slice(0, 16) === m.shortKey) {
     render(); scrollToBottom()
   } else if (state.screen === 'requests' && state.activePin?.id === m.pinId) {
@@ -1147,7 +1168,9 @@ ws.on('lobby.message', (msg: unknown) => {
   } else {
     render() // サイドバーのバッジを更新
   }
-})
+}
+ws.on('lobby.message', receivedOnPublicPin)
+ws.on('lobby.file', receivedOnPublicPin)
 
 ws.on('number.renewed', (msg: unknown) => {
   const m = msg as { data: { number: string } }
@@ -1250,7 +1273,34 @@ function copyWithFeedback(el: HTMLElement, text: string) {
   }).catch(() => {})
 }
 
-function escapeHtml(s: string) {
+// What a record shows: its text, or for a file its name. A record without text never breaks the page.
+function messageText(m: Message | null | undefined): string {
+  if (!m) return ''
+  if (typeof m.content === 'string') return m.content
+  if (m.type === 'file' || typeof m.filename === 'string') return `// file  ${typeof m.filename === 'string' && m.filename ? m.filename : 'file'}`
+  return ''
+}
+
+function previewText(m: Message | null | undefined, max: number): string {
+  if (!m) return '(no messages)'
+  const text = messageText(m)
+  return text.length > max ? text.slice(0, max) + '…' : text
+}
+
+// Only what the page shows is kept from a received event.
+function shownMessage(data: Message | null | undefined): Message {
+  const d = (data && typeof data === 'object' ? data : {}) as Message
+  return {
+    ...(typeof d.content === 'string' ? { content: d.content } : {}),
+    ...(d.type === 'file' || (typeof d.content !== 'string' && typeof d.filename === 'string')
+      ? { type: 'file', filename: typeof d.filename === 'string' ? d.filename : 'file' } : {}),
+    isMine: d.isMine === true,
+    timestamp: typeof d.timestamp === 'number' ? d.timestamp : Date.now()
+  }
+}
+
+function escapeHtml(s: unknown) {
+  if (typeof s !== 'string') return ''
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#039;')
     .replace(/\n/g, '<br>')

@@ -19,14 +19,19 @@ function proxyAgent ({ protocol, hostname: target }, timeoutMs = PROXY_TIMEOUT_M
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
   const except = (process.env.NO_PROXY || process.env.no_proxy || '').split(',').map(name => name.trim().replace(/^\*?\./, '').replace(/:\d+$/, '')).filter(Boolean)
   if (protocol !== 'wss:' || !proxy || except.some(name => name === '*' || target === name || target.endsWith(`.${name}`))) return undefined
-  const { hostname, port, username, password } = new URL(proxy)
+  const { protocol: scheme, hostname, port, username, password } = new URL(proxy)
   const headers = username ? { 'Proxy-Authorization': `Basic ${Buffer.from(`${decodeURIComponent(username)}:${decodeURIComponent(password)}`).toString('base64')}` } : {}
   const agent = new https.Agent()
   // For when the WebSocket is closed or timed out first: otherwise the proxy keeps the line, and may
   // allow only a few.
   agent.giveUp = () => {}
   agent.createConnection = (options, callback) => {
-    const request = http.request({ host: hostname, port, method: 'CONNECT', path: `${options.host}:${options.port}`, headers, agent: false })
+    // A proxy given as https:// is spoken to over TLS, so its user and password are not readable
+    // on the way to it. Any other kind (socks…) gets nothing: not the password either.
+    if (scheme !== 'http:' && scheme !== 'https:') return process.nextTick(callback, new Error('HTTPS_PROXY must start with http:// or https://'))
+    const secure = scheme === 'https:'
+    const host = hostname.replace(/^\[|\]$/g, '')
+    const request = (secure ? https : http).request({ host, port: port || (secure ? 443 : 80), method: 'CONNECT', path: `${options.host}:${options.port}`, headers, agent: false })
     // Without an answer the WebSocket would wait for ever: its own timeout starts with a socket.
     const late = setTimeout(() => request.destroy(new Error('the proxy did not answer')), timeoutMs)
     request.once('error', (err) => { clearTimeout(late); callback(err) })

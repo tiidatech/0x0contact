@@ -16,7 +16,8 @@ export const PEER_UNPROVEN = 'the device that answered did not prove it knows th
 // The one rule for direct PINs and contacts (ADR 0012), used by the web UI and MCP engine and by
 // send, chat, pipe and listen. Returns { peer } for the device known on this channel, or a new
 // one that is let in (pinned). Any other is closed before anything is written to it or read from
-// it and { rejected: key, first? } is returned (`first`: no device is known there yet), or {} when
+// it and { rejected: key, first? } is returned (`first`: no device is known there yet), or
+// { held: true, first? } when another device already waits there and keeps the place, or {} when
 // it was denied earlier or cannot be checked.
 // A new device is pinned only when it proved that it knows a long PIN (conn.proof, swarm.js).
 // Directly on a short PIN, where a proof would count for nothing, the first one still is, as
@@ -28,17 +29,21 @@ export function admitPeer({ channelId, conn, peerInfo }) {
   const key = conn.remotePublicKey?.toString('hex')
   let rejected
   let first = false
+  let held = false
   if (key && conn.proof !== 'bad') {
     try {
       const how = firstHow(conn)
-      const result = trustStore.check(channelId, key, CONSENT.allowed, { pin: !!how, how })
+      const result = trustStore.check(channelId, key, CONSENT.allowed, { pin: !!how, how, proven: conn.proof === 'proven' })
       debug(channelId, key, conn, result.consent)
       if (result.consent === CONSENT.allowed) {
         conn.sendProof?.()
         return { peer: { key, consent: result.consent, keyChanged: result.keyChanged, ...(result.how ? { how: result.how } : {}) } }
       }
       if (result.consent !== CONSENT.denied) {
-        rejected = key
+        // `held`: another device already waits there and keeps the place (trust.js), so this one
+        // is not shown as waiting: its key could not be decided about.
+        if (result.held) held = true
+        else rejected = key
         first = !!result.first
       }
     } catch {} // an unreadable trust store trusts nobody
@@ -48,7 +53,7 @@ export function admitPeer({ channelId, conn, peerInfo }) {
     setTimeout(() => peerInfo.ban(false), BAN_MS).unref?.()
   }
   conn.destroy?.()
-  return rejected ? { rejected, ...(first ? { first } : {}) } : {}
+  return { ...(rejected ? { rejected } : {}), ...(held ? { held } : {}), ...(first ? { first } : {}) }
 }
 
 // How a device that is new on a channel may be pinned, or null: it waits.

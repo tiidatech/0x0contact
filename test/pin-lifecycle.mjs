@@ -13,6 +13,7 @@ import * as legacyAck from '../src/core/legacy-ack.js'
 import * as pushCap from '../src/core/push-cap.js'
 import * as peerName from '../src/core/peer-name.js'
 import * as label from '../src/core/label.js'
+import * as fileName from '../src/core/file-name.js'
 import { RECEIVE_LIMITS } from '../src/core/receive-limits.js'
 
 // The real trust store and the shared admission rule, in a temporary home.
@@ -352,6 +353,7 @@ const stubs = {
     keepAnnounced: (swarm, session) => session
   },
   '../core/label.js': label,
+  '../core/file-name.js': fileName,
   '../core/network-check.js': { combineStates },
   '../core/relay-setting.js': { publicRelays: () => null },
   '../core/channel.js': { channelSecret },
@@ -1139,6 +1141,84 @@ await test('answers to a request go to whoever asked when a reply function is gi
   await ws.engine.dispatch({ cmd: 'messages.list', pinId: pin.id }, { reply: (event, payload) => answers.push({ event, ...payload }) })
   assert.deepEqual(answers.map(a => a.event), ['messages.list'])
   assert.equal(events(ws, 'messages.list').length, 0)
+})
+
+console.log('\n── What others and the page may send')
+
+await test('a file that arrives: only its name and type, cleaned, are kept and told; its body goes nowhere', async () => {
+  for (const type of ['direct', 'lobby']) {
+    const pin = makePin({ type })
+    const ws = await setup({ pins: [pin] })
+    await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+    const conn = new FakeConnection()
+    await swarms[0].emit('connection', conn)
+    const body = Buffer.from('SECRET-FILE-BODY').toString('base64')
+    await conn.emit('data', Buffer.from(JSON.stringify({ version: '1', type: 'file', filename: '../../etc/photo\u202egpj.exe', mimeType: 'text/html; charset=utf-8', data: body })))
+    await conn.emit('data', Buffer.from(JSON.stringify({ version: '1', type: 'file', filename: 'C:\\tmp\\a\u0007b\r\n.png', mimeType: 'IMAGE/PNG', data: body })))
+    await conn.emit('data', Buffer.from(JSON.stringify({ version: '1', type: 'file', data: body })))
+    const told = events(ws, type === 'lobby' ? 'lobby.file' : 'file.received')
+    assert.deepEqual(told.map(e => ({ ...e.data, timestamp: 0 })), [
+      { type: 'file', filename: 'photogpj.exe', isMine: false, timestamp: 0 },
+      { type: 'file', filename: 'ab ⏎ .png', mimeType: 'image/png', isMine: false, timestamp: 0 },
+      { type: 'file', filename: 'file', isMine: false, timestamp: 0 }
+    ], type)
+    assert.ok(!JSON.stringify(ws.sent).includes(body), 'the body is not handed on')
+    const kept = [...state.messages.values()].flat().filter(m => m.type === 'file')
+    assert.deepEqual(kept.map(m => [m.filename, m.mimeType]), [['photogpj.exe', undefined], ['ab ⏎ .png', 'image/png'], ['file', undefined]])
+    assert.ok(!JSON.stringify(kept).includes(body) && !JSON.stringify(kept).includes('etc'))
+  }
+})
+
+await test('commands that name a PIN or contact with anything but text change nothing', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  const contact = await ws.engine.dispatch({ cmd: 'chat.start', theirNumber: '0x0-111-2222-3333', theirPin: 'abcdef', label: 'kept' })
+  const before = JSON.stringify([state.pins, state.contacts])
+  const sentBefore = ws.sent.length
+  const odd = [{}, [], ['x'], 7, true, { toString: 'x' }, 'x'.repeat(65), '']
+  for (const id of odd) {
+    for (const cmd of ['pin.revoke', 'pin.rotate', 'pin.label', 'messages.list', 'message.send', 'file.send', 'lobby.list', 'lobby.thread', 'peer.consent']) {
+      await ws.engine.dispatch({ cmd, pinId: id, label: 'x', content: 'x', consent: 'denied', expectedKey: KEY_A })
+    }
+    for (const cmd of ['contact.label', 'contact.remove', 'contact.message.send', 'peer.consent']) {
+      await ws.engine.dispatch({ cmd, contactId: id, label: 'x', content: 'x', consent: 'denied', expectedKey: KEY_A })
+    }
+    // A good PIN id with a contact id that is not text, and the other way round.
+    await ws.engine.dispatch({ cmd: 'pin.revoke', pinId: pin.id, contactId: id })
+    await ws.engine.dispatch({ cmd: 'contact.remove', contactId: contact.id, pinId: id })
+  }
+  for (const msg of [null, 7, 'pin.revoke', [], [{ cmd: 'pin.revoke', pinId: pin.id }], { cmd: 7, pinId: pin.id }, { cmd: ['pin.revoke'], pinId: pin.id }, { pinId: pin.id }]) {
+    await ws.engine.dispatch(msg)
+  }
+  assert.equal(JSON.stringify([state.pins, state.contacts]), before)
+  assert.equal(ws.sent.length, sentBefore, 'and nothing is said')
+})
+
+await test('peer.consent takes a key as text only; a file to send must be a file', async () => {
+  const pin = makePin()
+  const ws = await setup({ pins: [pin] })
+  await ws.receive({ cmd: 'messages.list', pinId: pin.id })
+  const known = new FakeConnection(KEY_A)
+  await swarms[0].emit('connection', known)
+  for (const expectedKey of [undefined, null, {}, [KEY_A], 7, KEY_A.slice(0, 16), KEY_A.toUpperCase(), `${KEY_A}00`, '']) {
+    assert.equal(await ws.engine.dispatch({ cmd: 'peer.consent', pinId: pin.id, expectedKey, consent: 'denied' }) ?? null, null, JSON.stringify(expectedKey))
+  }
+  assert.equal(known.destroyed, false, 'the known device is still let in')
+  for (const consent of ['unknown', 'ALLOWED', {}, null, 1]) {
+    assert.equal(await ws.engine.dispatch({ cmd: 'peer.consent', pinId: pin.id, expectedKey: KEY_A, consent }) ?? null, null)
+  }
+
+  const before = known.writes.length
+  const good = { cmd: 'file.send', pinId: pin.id, filename: '../up/notes.txt', mimeType: 'text/plain', dataBase64: 'aGVsbG8=' }
+  for (const bad of [{ dataBase64: 'not base64!' }, { dataBase64: '' }, { dataBase64: { $: 1 } }, { dataBase64: 'aGVsbG8=\n{"type":"message"}' }, { mimeType: 'text/html; x' }, { mimeType: 7 }, { mimeType: 'a\r\nb/c' }]) {
+    await ws.engine.dispatch({ ...good, ...bad })
+  }
+  assert.equal(known.writes.length, before, 'nothing of those was written')
+  assert.equal(events(ws, 'file.sent').length, 0)
+  await ws.engine.dispatch(good)
+  const frame = JSON.parse(known.writes.at(-1).toString())
+  assert.deepEqual([frame.type, frame.filename, frame.mimeType, frame.data], ['file', 'notes.txt', 'text/plain', 'aGVsbG8='])
+  assert.deepEqual({ ...events(ws, 'file.sent')[0].data, timestamp: 0 }, { type: 'file', filename: 'notes.txt', mimeType: 'text/plain', isMine: true, timestamp: 0 })
 })
 
 console.log(`\nAPI lifecycle integration: ${passed} passed, ${failed} failed`)

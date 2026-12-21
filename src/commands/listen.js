@@ -105,6 +105,12 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
     process.exit(0)
   }
 
+  // Before "listening" is said: a stop signal sent the moment that line is read must find these,
+  // or the process would die of the signal. They run later, when `shutdown` below is in place.
+  process.on('SIGINT', () => shutdown())
+  process.on('SIGTERM', () => shutdown())
+  process.on('SIGHUP', () => shutdown()) // the terminal was closed, or an ssh session ended
+
   if (paused) note(pauseStore.pausedLine(paused))
   else note(`// listening on ${countText(pins.length, contacts)}...`)
   // Said once: older, short PINs work as before (short-pins.js).
@@ -163,6 +169,7 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
         const { peer, rejected, first } = admitPeer({ channelId: topic.toString('hex'), conn, peerInfo })
         if (peer) pinProofOfPeer = pinProofOf(peer)
         if (rejected && !turnedAway.has(rejected)) {
+          if (turnedAway.size >= 1000) turnedAway.clear() // told again rather than kept for ever
           turnedAway.add(rejected)
           note(first
             ? `// [${labelText(pin.label) || pin.value}] a device that did not prove it knows the PIN is waiting (it may be an older 0x0): ${rejected.slice(0, 16)}. check with them; to let it in: c0x0 devices allow ${rejected.slice(0, 16)}`
@@ -430,9 +437,6 @@ export async function cmdListen({ pin: pinFilter, json = false, redact = false, 
     }
     process.exit(0)
   }
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
-  process.on('SIGHUP', shutdown) // the terminal was closed, or an ssh session ended
 }
 
 // The engine of `c0x0 web` and `c0x0 mcp` (src/web/api.js) waits for the contacts: receipts, their

@@ -10,6 +10,9 @@ class WsClient {
   private handlers: Map<string, EventHandler[]> = new Map()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private sessionToken: string | null
+  // A one-time code from the link (the link the browser was opened with, or one for another
+  // device): traded for the session before the first connection.
+  private code: string | null
   private destroyed = false
   private failedTries = 0
 
@@ -20,12 +23,43 @@ class WsClient {
       if (this.sessionToken) sessionStorage.setItem(SESSION_STORAGE_KEY, this.sessionToken)
       else this.sessionToken = sessionStorage.getItem(SESSION_STORAGE_KEY)
     } catch {}
-    if (params.has('session')) {
+    this.code = params.get('code')
+    // The link is used up: out of the address bar and the history.
+    if (params.has('session') || params.has('code')) {
       history.replaceState(null, '', `${location.pathname}${location.search}`)
     }
   }
 
   connect() {
+    if (this.destroyed) return
+    if (this.code) {
+      const code = this.code
+      this.code = null
+      void this.signIn(code).then(() => this.open())
+      return
+    }
+    this.open()
+  }
+
+  // A code that no longer works leaves what this tab had before.
+  private async signIn(code: string) {
+    try {
+      const response = await fetch('/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer'
+      })
+      const body = response.ok ? await response.json() : null
+      if (typeof body?.token === 'string' && body.token) {
+        this.sessionToken = body.token
+        try { sessionStorage.setItem(SESSION_STORAGE_KEY, body.token) } catch {}
+      }
+    } catch {}
+  }
+
+  private open() {
     if (this.destroyed) return
     if (!this.sessionToken) {
       console.error('[0x0] missing web session token; reopen the URL printed by c0x0 web')
@@ -55,7 +89,7 @@ class WsClient {
         this.emit('connection.stopped')
         return
       }
-      this.reconnectTimer = setTimeout(() => this.connect(), 2000)
+      this.reconnectTimer = setTimeout(() => this.open(), 2000)
     }
 
     this.ws.onerror = () => {

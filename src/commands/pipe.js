@@ -159,6 +159,7 @@ export async function cmdPipe(theirNumber, pin) {
   const admitOwn = (conn, peerInfo) => {
     const { peer, rejected, first } = admitPeer({ channelId, conn, peerInfo })
     if (rejected && !turnedAway.has(rejected)) {
+      if (turnedAway.size >= 1000) turnedAway.clear() // told again rather than kept for ever
       turnedAway.add(rejected)
       emit({ type: 'peer_waiting', device: deviceCode(rejected), ...(first ? { first_contact: true } : {}), message: first
         ? 'a device that did not prove it knows the PIN is waiting (it may be an older 0x0). check with them; to let it in, end this pipe and run: c0x0 web'

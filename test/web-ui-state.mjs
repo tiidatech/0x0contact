@@ -315,3 +315,120 @@ test('the page says when it is closed for good', () => {
   page.handlers.get('connection.stopped')({})
   assert.match(app.innerHTML, /open the link that c0x0 web prints/)
 })
+
+// A link with a one-time code (the one the browser is opened with, or one for another device):
+// traded for the session before the first connection.
+function codePage(storage, fragment, answer) {
+  const sockets = []
+  const requests = []
+  const location = { hash: fragment, pathname: '/', search: '', protocol: 'http:', host: '127.0.0.1:3000' }
+  class Socket {
+    static OPEN = 1
+    readyState = 1
+    constructor(url, protocols) { this.protocols = protocols; sockets.push(this) }
+    close() { this.onclose?.() }
+  }
+  const context = vm.createContext({
+    exports: {}, URLSearchParams, location, sessionStorage: storage, JSON, Promise,
+    history: { replaceState() { location.hash = '' } },
+    WebSocket: Socket, console: { error() {} },
+    fetch: async (url, options) => { requests.push({ url, options }); return answer() },
+    setTimeout() { return 1 }, clearTimeout() {}
+  })
+  vm.runInContext(wsCode, context)
+  let stopped = 0
+  context.exports.ws.on('connection.stopped', () => { stopped++ })
+  context.exports.ws.connect()
+  return { sockets, requests, location, stopped: () => stopped }
+}
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('a link with a code: the code is traded once for the session, and is gone from the address bar', async () => {
+  const storage = memoryStorage()
+  const page = codePage(storage, '#code=one-time', () => ({ ok: true, json: async () => ({ token: 'the-session' }) }))
+  assert.equal(page.location.hash, '', 'out of the address bar before anything else')
+  assert.equal(page.sockets.length, 0, 'no connection before the code is traded')
+  await settle()
+  assert.equal(page.requests.length, 1)
+  assert.equal(page.requests[0].url, '/session')
+  assert.equal(page.requests[0].options.method, 'POST')
+  assert.deepEqual(JSON.parse(page.requests[0].options.body), { code: 'one-time' })
+  assert.equal(page.sockets.length, 1)
+  assert.equal(page.sockets[0].protocols[1], '0x0-session.the-session')
+  assert.equal(storage.getItem('0x0.web.session'), 'the-session')
+  // A reload of that tab has no code any more and uses what it kept.
+  const reloaded = codePage(storage, '', () => { throw new Error('nothing to trade') })
+  assert.equal(reloaded.requests.length, 0)
+  assert.equal(reloaded.sockets[0].protocols[1], '0x0-session.the-session')
+})
+
+test('a code that no longer works: the tab keeps what it had, or says it is closed', async () => {
+  const storage = memoryStorage()
+  storage.setItem('0x0.web.session', 'earlier')
+  const kept = codePage(storage, '#code=used', () => ({ ok: false, json: async () => ({}) }))
+  await settle()
+  assert.equal(kept.sockets[0].protocols[1], '0x0-session.earlier')
+  const fresh = codePage(memoryStorage(), '#code=used', () => ({ ok: false, json: async () => ({}) }))
+  await settle()
+  assert.equal(fresh.sockets.length, 0)
+  assert.equal(fresh.stopped(), 1)
+  // Whatever the answer holds, only text is taken as a session.
+  const odd = codePage(memoryStorage(), '#code=x', () => ({ ok: true, json: async () => ({ token: { $: 1 } }) }))
+  await settle()
+  assert.equal(odd.sockets.length, 0)
+})
+
+test('a file someone sent: listed by its name, and never breaks the page', () => {
+  const app = { innerHTML: '' }
+  const page = ui({ app })
+  const file = { id: 'f1', from: 'peer', type: 'file', filename: 'photo.png', mimeType: 'image/png', isMine: false, timestamp: 5 }
+  const pin = { id: 'p1', value: 'c0ffee', label: 'ann', unread: 1, latest: file }
+  const contact = { id: 'c1', theirNumber: '0x0-111-2222-3333', theirPin: 'abcdef', label: '', unread: 1, latest: { ...file, filename: undefined } }
+  // The newest record of a chat is a file (no text): the lists still render.
+  page.handlers.get('init')({ data: { number: '0x0-123-4567-8901', inbox: [pin, { id: 'lob', value: 'facade', type: 'lobby' }], contacts: [contact], prefs: {} } })
+  assert.match(app.innerHTML, /\/\/ file {2}photo\.png/)
+  assert.match(app.innerHTML, /\/\/ file {2}file/)
+  // In the chat, and as it arrives (its body is not part of the event, and would not be kept).
+  page.state.activePin = pin
+  page.state.screen = 'chat'
+  page.handlers.get('messages.list')({ pinId: 'p1', data: [file, { content: 'hi', isMine: false, timestamp: 6 }] })
+  assert.match(app.innerHTML, /msg-bubble">\/\/ file {2}photo\.png</)
+  page.handlers.get('file.received')({ pinId: 'p1', data: { type: 'file', filename: '<img src=x onerror=alert(1)>.png', mimeType: 'image/png', dataBase64: 'AAAA', isMine: false, timestamp: 7 } })
+  assert.match(app.innerHTML, /\/\/ file {2}&lt;img src=x onerror=alert\(1\)&gt;\.png/)
+  assert.doesNotMatch(app.innerHTML, /<img/)
+  assert.equal(page.state.messages.p1.at(-1).dataBase64, undefined)
+  assert.equal(page.state.inbox[0].latest.filename, '<img src=x onerror=alert(1)>.png')
+  // On a public PIN, in the requester's own thread.
+  const key = 'ef'.repeat(32)
+  page.handlers.get('lobby.file')({ pinId: 'lob', pubKeyHex: key, shortKey: key.slice(0, 16), data: { type: 'file', filename: 'cv.pdf', isMine: false, timestamp: 8 } })
+  assert.equal(page.state.messages[`lob:${key.slice(0, 16)}`][0].filename, 'cv.pdf')
+  assert.equal(page.state.lobbyThreads.lob[0].latest.filename, 'cv.pdf')
+  // Records of any shape (an older version, a damaged line) are shown as nothing rather than thrown on.
+  page.handlers.get('messages.list')({ pinId: 'p1', data: [{ isMine: false, timestamp: 1 }, { content: 7, isMine: false, timestamp: 2 }, { content: null, filename: 9, type: 'file', isMine: false, timestamp: 3 }] })
+  page.handlers.get('inbox.list')({ data: [{ ...pin, latest: { content: { a: 1 }, timestamp: 1, isMine: false } }] })
+  page.handlers.get('message.received')({ pinId: 'p1', data: null })
+  assert.match(app.innerHTML, /class="msg theirs"/)
+})
+
+test('setting up an agent: this version, with a number and a folder of its own', () => {
+  const app = { innerHTML: '' }
+  const page = ui({ app })
+  const pin = { id: 'p1', value: 'c0ffee', label: 'ann', unread: 0, latest: null }
+  page.handlers.get('init')({ data: { number: '0x0-123-4567-8901', version: '1.9.7', inbox: [pin], contacts: [], prefs: {} } })
+  page.state.activePin = pin
+  page.state.screen = 'agentExport'
+  page.handlers.get('inbox.list')({ data: [pin] })
+  assert.match(app.innerHTML, /npx -y @0x0contact\/c0x0@1\.9\.7 mcp --safe --home ~\/\.0x0-agents\/agent/)
+  assert.match(app.innerHTML, /claude mcp add 0x0 -- npx -y @0x0contact\/c0x0@1\.9\.7 mcp --safe --home/)
+  assert.doesNotMatch(app.innerHTML, /@latest/)
+  assert.doesNotMatch(app.innerHTML, /c0x0@[\d.]+ mcp(?! --safe --home)/, 'never the form that opens this number to the agent')
+  assert.match(app.innerHTML, /cannot see your PINs or read your chats/)
+  // A version that is not one is not put into a command people copy.
+  const odd = ui({ app })
+  odd.handlers.get('init')({ data: { number: '0x0-123-4567-8901', version: '1.0.0; rm -rf ~', inbox: [pin], contacts: [], prefs: {} } })
+  odd.state.activePin = pin
+  odd.state.screen = 'agentExport'
+  odd.handlers.get('inbox.list')({ data: [pin] })
+  assert.doesNotMatch(app.innerHTML, /rm -rf/)
+  assert.match(app.innerHTML, /npx -y @0x0contact\/c0x0 mcp --safe --home/)
+})

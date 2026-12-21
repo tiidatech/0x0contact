@@ -6,18 +6,26 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/c0x0.js')
 
 // Pass an existing `home` to restart an agent with the same identity; `args` and `env` add to the command.
-export async function startAgent(name, { home = fs.mkdtempSync(path.join(os.tmpdir(), `0x0-mcp-${name}-`)), args = [], env = {}, cli = CLI } = {}) {
-  const client = new Client({ name, version: '0.0.0' })
-  await client.connect(new StdioClientTransport({
+// `onElicit(params)`: the client can show its user a question from the server (MCP elicitation),
+// and answers it with what this returns. `stderr: 'pipe'` keeps what the server says there in
+// `agent.stderr()`.
+export async function startAgent(name, { home = fs.mkdtempSync(path.join(os.tmpdir(), `0x0-mcp-${name}-`)), args = [], env = {}, cli = CLI, onElicit = null, stderr = 'ignore' } = {}) {
+  const client = new Client({ name, version: '0.0.0' }, onElicit ? { capabilities: { elicitation: {} } } : undefined)
+  if (onElicit) client.setRequestHandler(ElicitRequestSchema, request => onElicit(request.params))
+  const transport = new StdioClientTransport({
     command: process.execPath,
     args: [cli, 'mcp', ...args],
     env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, ZX0_WEB_CHAT: process.env.ZX0_WEB_CHAT ?? 'off', ...env },
-    stderr: 'ignore'
-  }))
+    stderr
+  })
+  let said = ''
+  if (stderr === 'pipe') transport.stderr?.on('data', d => { said += d })
+  await client.connect(transport)
 
   // Tool errors come back as { error }, results as parsed JSON.
   async function call(tool, args = {}) {
@@ -31,5 +39,5 @@ export async function startAgent(name, { home = fs.mkdtempSync(path.join(os.tmpd
     if (!keepHome) fs.rmSync(home, { recursive: true, force: true })
   }
 
-  return { client, home, call, stop }
+  return { client, home, call, stop, stderr: () => said }
 }

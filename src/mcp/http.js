@@ -14,7 +14,8 @@ const HEADERS_TIMEOUT_MS = 10_000
 const digest = value => createHash('sha256').update(value).digest()
 
 // MCP over HTTP for one agent. Listens on this machine only; the owner puts HTTPS in front of it.
-// The token comes in the path (/mcp/<token>, for clients that take only a URL) or as a Bearer header on /mcp.
+// The token comes as a Bearer header on /mcp (preferred: a header is not written to access logs
+// and histories as an address is) or in the path (/mcp/<token>, for clients that take only a URL).
 // currentToken() is asked on every request, so a replaced password stops working at once.
 export async function startMcpHttp({ newServer, undelivered, currentToken, port = DEFAULT_PORT }) {
   const isToken = value => timingSafeEqual(digest(value), digest(currentToken()))
@@ -72,7 +73,7 @@ export async function startMcpHttp({ newServer, undelivered, currentToken, port 
 }
 
 function refuse(res, status, message, headers = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close', ...headers })
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Connection: 'close', ...headers })
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }))
 }
 

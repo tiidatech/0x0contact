@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import open from 'open'
-import { startWebServer, webUiBuilt, withWebSession } from '../web/server.js'
+import { startWebServer, webUiBuilt } from '../web/server.js'
 import * as identityStore from '../storage/identity.js'
 import { checkConnectFiles } from '../storage/connect-files.js'
 import * as receiverLock from '../storage/receiver-lock.js'
@@ -44,42 +44,33 @@ export async function cmdWeb({ port: portOption = 3000, noOpen = false, lan = fa
 
   let web
   try {
-    web = await startWebServer(port, { lan, onError })
+    web = await startWebServer(port, {
+      lan,
+      onError,
+      // The link given to the program that opens the browser was used twice: someone else on this
+      // machine may have read it there. What it opened is closed; this is the link to go on with.
+      onLinkReused(scope) {
+        console.log()
+        gray('// the link was opened twice, so the open page was closed to be safe. open this one:')
+        if (scope === 'local') console.log(chalk.white(`   ${web.localLink()}`))
+        else printLanLinks()
+      }
+    })
   } catch (err) {
     if (err.code === 'EADDRINUSE') gray(`// port ${port} ${port < 65535 ? 'and the ones after it are' : 'is'} in use. try another: --port <number>`)
     else if (err.code === 'EACCES') gray(`// port ${port} cannot be used here. try another: --port <number>`)
     else gray(`// could not start: ${err.message}`)
     process.exit(1)
   }
-  const { port: actualPort, lanIps, sessionToken } = web
-  // Bound to 127.0.0.1: "localhost" may be another app on ::1, which would be given the link.
-  const local = withWebSession(`http://127.0.0.1:${actualPort}`, sessionToken)
+  const { port: actualPort, lanIps } = web
 
-  if (port !== 0 && actualPort !== port) gray(`// port ${port} in use, using ${actualPort}`)
-
-  console.log()
-  console.log(chalk.gray('// local'))
-  console.log(chalk.white(`   ${local}`))
-
-  if (lan) {
-    console.log()
-    if (lanIps.length > 0) {
-      console.log(chalk.gray('// mobile (same wifi) — lan mode enabled'))
-      // Plain HTTP: the messages and the link (with its session) cross the network readable.
-      console.log(chalk.gray('// not encrypted on the network: anyone on this wifi could read your messages'))
-      console.log(chalk.gray('// and take the link to read and send as you. trusted networks only.'))
-      for (const ip of lanIps) {
-        console.log(chalk.white(`   ${withWebSession(`http://${ip}:${actualPort}`, sessionToken)}`))
-      }
-    } else {
-      gray('// lan mode: no local network found. only this machine can open the page.')
-    }
+  // Each link for another device works once and for ten minutes, and that device then stays in
+  // for eight hours of its own: a link read off the network later opens nothing.
+  function printLanLinks() {
+    for (const link of web.lanLinks()) console.log(chalk.white(`   ${link}`))
   }
 
-  console.log()
-  console.log(chalk.gray('// ctrl+c to stop'))
-  onNetworkNotPermitted(() => NOT_PERMITTED_LINES.forEach(gray))
-
+  // The signal handlers are in place before the first line that tells anyone the page is up.
   let stopping = false
   const stop = async () => {
     if (stopping) return
@@ -94,8 +85,54 @@ export async function cmdWeb({ port: portOption = 3000, noOpen = false, lan = fa
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   process.on('SIGHUP', stop) // the terminal was closed
+  // New links without a terminal to press enter in (launchd, systemd, nohup): `kill -USR1 <pid>`.
+  // They are printed where the first ones were. Windows has no such signal.
+  const canSignal = process.platform !== 'win32'
+  if (canSignal) {
+    process.on('SIGUSR1', () => {
+      if (stopping || lanIps.length === 0) return
+      console.log()
+      gray('// new links. each works once, for 10 minutes')
+      printLanLinks()
+    })
+  }
+
+  if (port !== 0 && actualPort !== port) gray(`// port ${port} in use, using ${actualPort}`)
+
+  // Bound to 127.0.0.1: "localhost" may be another app on ::1, which would be given the link.
+  console.log()
+  console.log(chalk.gray('// local'))
+  console.log(chalk.white(`   ${web.localLink()}`))
+
+  if (lan) {
+    console.log()
+    if (lanIps.length > 0) {
+      console.log(chalk.gray('// phone or another computer on the same wifi, or on your tailscale network (--lan)'))
+      // Plain HTTP: the link, the session and every message cross the network readable.
+      console.log(chalk.gray('// nothing on this link is hidden on the way: anyone on this network can read your messages,'))
+      console.log(chalk.gray('// and can read and write as you while it is open. use it at home only, never on shared or public wifi.'))
+      console.log(chalk.gray('// each link works once, for 10 minutes. each device then stays in for 8 hours.'))
+      printLanLinks()
+    } else {
+      gray('// lan mode: no home, office or tailscale network found. only this machine can open the page.')
+    }
+  }
+
+  console.log()
+  const bySignal = canSignal ? `kill -USR1 ${process.pid}` : null
+  if (lan && lanIps.length > 0 && process.stdin.isTTY) {
+    console.log(chalk.gray(`// enter for new links${bySignal ? ` (or from elsewhere: ${bySignal})` : ''}, ctrl+c to stop`))
+    process.stdin.on('data', () => { if (!stopping) printLanLinks() })
+  } else if (lan && lanIps.length > 0 && bySignal) {
+    console.log(chalk.gray(`// for new links: ${bySignal}. ctrl+c to stop`))
+  } else {
+    console.log(chalk.gray('// ctrl+c to stop'))
+  }
+  onNetworkNotPermitted(() => NOT_PERMITTED_LINES.forEach(gray))
 
   if (!noOpen) {
-    await open(local).catch(() => {})
+    // The program that opens the browser shows its arguments to everyone on this machine (`ps`),
+    // so it is not given the session: its link holds a code that works once, for a minute.
+    await open(web.openLink()).catch(() => {})
   }
 }

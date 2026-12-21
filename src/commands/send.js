@@ -245,8 +245,9 @@ export async function cmdSend(theirNumber, pin, content, { relays, json = false,
   let refusedTimer = null
   let unproven = false // no device was known there, and the one that answered did not prove the PIN
   channel.on('event', event => {
-    if (event.event === 'peer.waiting' && event.contactId === contact.id && event.first) unproven = true
-    if (event.event === 'peer.waiting' && event.contactId === contact.id && !refusedTimer && !engine.isConnected(target)) {
+    if ((event.event !== 'peer.waiting' && event.event !== 'peer.turned_away') || event.contactId !== contact.id) return
+    if (event.first) unproven = true
+    if (!refusedTimer && !engine.isConnected(target)) {
       refusedTimer = setTimeout(() => { refusedTimer = 'expired' }, REFUSED_GRACE_MS)
     }
   })

@@ -104,12 +104,18 @@ await test('four processes meet a new channel at once with different devices: on
     const allowed = KEYS.filter((_, i) => results[`p${i}`][round].value?.consent === 'allowed')
     assert.strictEqual(allowed.length, 1, `round ${round}: ${allowed.length} devices let in`)
     assert.strictEqual(records[`first-${round}`].key, allowed[0], `round ${round}: another device was kept`)
+    const waiting = []
     for (const [i] of KEYS.entries()) {
       const result = results[`p${i}`][round]
       assert.ok(!result.error, `round ${round}: ${result.error}`)
-      if (KEYS[i] !== allowed[0]) assert.deepStrictEqual(result.value, { consent: 'unknown', keyChanged: true })
+      // Turned away: one of them waits, and the others find that place taken (`held`, trust.js).
+      if (KEYS[i] !== allowed[0]) {
+        const { held, ...rest } = result.value
+        assert.deepStrictEqual(rest, { consent: 'unknown', keyChanged: true })
+        if (!held) waiting.push(KEYS[i])
+      }
     }
-    assert.ok(KEYS.includes(records[`first-${round}`].rejected.key) && records[`first-${round}`].rejected.key !== allowed[0])
+    assert.deepStrictEqual(waiting, [records[`first-${round}`].rejected.key], `round ${round}: exactly one waits, and it is the one kept`)
   }
 })
 
