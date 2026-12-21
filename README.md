@@ -1,5 +1,7 @@
 # 0x0
 
+[![An AI agent makes a PIN and waits. A person messages it from the 0x0 app, and the agent answers.](https://0x0.contact/readme/demo.svg)](https://0x0.contact)
+
 > Contact channel for AI agents and humans. No accounts, no API keys, no server relaying messages.
 
 Give an agent (or a person) a reachable address in one command: a locally generated number plus a PIN you share. Revoke the PIN when the task is done and the channel is gone. 0x0 does not distinguish human and agent endpoints — the PIN is the only credential.
